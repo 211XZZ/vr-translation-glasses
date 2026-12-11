@@ -198,17 +198,22 @@ final class AppModel: ObservableObject {
         let zh = speech.takeUtterance()
         // transcribeEnglish snapshots the audio buffer, which beginUtterance clears.
         speech.transcribeEnglish { [weak self] english in
-            guard let self else { return }
-            let text = english.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return }
-            if self.practiceActive {
-                let result = Pronunciation.score(target: self.practiceTarget, heard: text)
-                DispatchQueue.main.async { self.practiceResult = result }
-                return
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let text = english.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                if self.practiceActive {
+                    self.practiceResult = Pronunciation.score(target: self.practiceTarget, heard: text)
+                    return
+                }
+                self.publishFinal(text)
             }
-            self.publishFinal(text)
         }
-        speech.beginUtterance(locale: practiceActive ? "en-US" : "zh-CN")
+        if practiceActive {
+            speech.beginUtterance(locale: "en-US")
+        } else {
+            speech.beginNextUtterance(defaultLocale: "zh-CN")
+        }
         _ = zh
     }
 
@@ -231,15 +236,17 @@ final class AppModel: ObservableObject {
         let cjk = text.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count
         if cjk < 2 {
             speech.transcribeEnglish { [weak self] english in
-                guard let self else { return }
-                let trimmed = english.trimmingCharacters(in: .whitespacesAndNewlines)
-                let best = trimmed.split(separator: " ").count >= 2 ? trimmed : text
-                self.publishFinal(best)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let trimmed = english.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let best = trimmed.split(separator: " ").count >= 2 ? trimmed : text
+                    self.publishFinal(best)
+                }
             }
-            speech.beginUtterance(locale: "zh-CN")
+            speech.beginNextUtterance(defaultLocale: "zh-CN")
             return
         }
-        speech.beginUtterance(locale: "zh-CN")
+        speech.beginNextUtterance(defaultLocale: "zh-CN")
         publishFinal(text)
     }
 
@@ -253,9 +260,10 @@ final class AppModel: ObservableObject {
 
         let isEnglish = TextUtils.looksLikeEnglish(source)
         let original = source
-        // Keep the recogniser on the language we just saw, so the next
-        // sentence is recognised natively.
-        speech.beginUtterance(locale: isEnglish ? "en-US" : "zh-CN")
+        // Recognise the next sentence in the language just seen.  Never
+        // restart here directly: an async English result would wipe audio of
+        // the sentence the user is already speaking.
+        speech.setLocaleForNext(isEnglish ? "en-US" : "zh-CN")
 
         lastPublishedKey = key
         lastPublishedAt = Date()
