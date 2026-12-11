@@ -54,7 +54,7 @@ public:
 private:
     static void task_entry(void* arg);
     void run();
-    void on_rx(bool binary, const uint8_t* data, size_t len);
+    bool on_rx(bool binary, const uint8_t* data, size_t len);
     void handle(const Message& msg);
     void send_hello();
     void heartbeat();

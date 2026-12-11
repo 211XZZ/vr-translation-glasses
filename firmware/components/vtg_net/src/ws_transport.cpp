@@ -144,7 +144,7 @@ void WsTransport::on_event(esp_websocket_event_data_t* ev) {
         if (ev->payload_offset + ev->data_len >= ev->payload_len) {
             if (cb_ && !text_assembly_.empty()) {
                 cb_(RxKind::Text, reinterpret_cast<const uint8_t*>(text_assembly_.data()),
-                    text_assembly_.size());
+                    text_assembly_.size(), RxSource{});
             }
             text_assembly_.clear();
         }
@@ -160,7 +160,7 @@ void WsTransport::on_event(esp_websocket_event_data_t* ev) {
             }
         }
         if (ev->payload_offset + ev->data_len >= ev->payload_len) {
-            if (cb_ && !bin_assembly_.empty()) cb_(RxKind::Binary, bin_assembly_.data(), bin_assembly_.size());
+            if (cb_ && !bin_assembly_.empty()) cb_(RxKind::Binary, bin_assembly_.data(), bin_assembly_.size(), RxSource{});
             bin_assembly_.clear();
         }
     } else if (ev->op_code == 0x08) {

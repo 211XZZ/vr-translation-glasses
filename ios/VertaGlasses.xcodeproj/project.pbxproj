@@ -12,6 +12,7 @@
 		39CBA044EC1B35193D63F3F2 /* TextUtils.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9B1256FF5D6C269C6197E48 /* TextUtils.swift */; };
 		60A37ED187B5B317A10C760E /* CorpusStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D26C75B9938212B4241175D4 /* CorpusStore.swift */; };
 		64C67FC13F6CAF1137A64A50 /* PracticeDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 586485FFB80C550CDFFDE5FC /* PracticeDefaults.swift */; };
+		A7C3E1F09B2D4C6E8F1A3B5D /* Primitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8D4F2A1AC3E5D7F9A2B4C6E /* Primitives.swift */; };
 		6EE624F4D0BDF6F4CFF50EA3 /* SpeechEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15491DE6790122AEE3ACF052 /* SpeechEngine.swift */; };
 		7515CD08CC0E2B5006EFC10B /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 72C08661A8A1746EE2B716C3 /* Foundation.framework */; };
 		7792441C24767A56DE4266B3 /* AppleTranslator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BEC470CDBE2CAA9F75C681D /* AppleTranslator.swift */; };
@@ -27,6 +28,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B8D4F2A1AC3E5D7F9A2B4C6E /* Primitives.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Primitives.swift; sourceTree = "<group>"; };
 		15491DE6790122AEE3ACF052 /* SpeechEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SpeechEngine.swift; sourceTree = "<group>"; };
 		3F1E68DF965C1B2FC90C2013 /* Speaker.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Speaker.swift; sourceTree = "<group>"; };
 		4043D01F17A1D6BD4025434D /* PracticeView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PracticeView.swift; sourceTree = "<group>"; };
@@ -89,6 +91,7 @@
 				4043D01F17A1D6BD4025434D /* PracticeView.swift */,
 				E9706FAC5B259111DF67B9AD /* Pronunciation.swift */,
 				3F1E68DF965C1B2FC90C2013 /* Speaker.swift */,
+				B8D4F2A1AC3E5D7F9A2B4C6E /* Primitives.swift */,
 				15491DE6790122AEE3ACF052 /* SpeechEngine.swift */,
 				A9B1256FF5D6C269C6197E48 /* TextUtils.swift */,
 				7F73728E9C79269B9873F1D7 /* Translator.swift */,
@@ -195,6 +198,7 @@
 				8B967133207B20C6B9794632 /* PracticeView.swift in Sources */,
 				E3BF457571168F9FAE50477A /* Pronunciation.swift in Sources */,
 				8F6976A7A9063D259811E6BD /* Speaker.swift in Sources */,
+				A7C3E1F09B2D4C6E8F1A3B5D /* Primitives.swift in Sources */,
 				6EE624F4D0BDF6F4CFF50EA3 /* SpeechEngine.swift in Sources */,
 				39CBA044EC1B35193D63F3F2 /* TextUtils.swift in Sources */,
 				B9C96F23349265D28FDF5DB5 /* Translator.swift in Sources */,

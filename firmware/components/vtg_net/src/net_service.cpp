@@ -61,9 +61,10 @@ void NetService::run() {
         ESP_LOGW(kTag, "wifi not up after 20s; transports will keep retrying");
     }
 
-    const esp_err_t err = mux_->start([this](RxKind kind, const uint8_t* data, size_t len) {
-        on_rx(kind == RxKind::Binary, data, len);
-    });
+    const esp_err_t err =
+        mux_->start([this](RxKind kind, const uint8_t* data, size_t len, const RxSource& src) {
+            if (on_rx(kind == RxKind::Binary, data, len) && src.accept) src.accept();
+        });
     if (err != ESP_OK) ESP_LOGW(kTag, "transport start: %s", esp_err_to_name(err));
 
     bool prev_ws = false;
@@ -108,20 +109,20 @@ void NetService::run() {
     }
 }
 
-void NetService::on_rx(bool binary, const uint8_t* data, size_t len) {
+bool NetService::on_rx(bool binary, const uint8_t* data, size_t len) {
     if (binary) {
         // Audio uplink is only relevant in glasses-mic mode; the reference
         // phone-side implementation ignores it.  Kept for future use.
-        return;
+        return false;
     }
-    if (!data || len == 0) return;
+    if (!data || len == 0) return false;
 
     Message msg;
     std::string err;
     const std::string_view line(reinterpret_cast<const char*>(data), len);
     if (!decode_message(line, msg, &err)) {
         ESP_LOGW(kTag, "bad message: %s", err.c_str());
-        return;
+        return false;
     }
     ++rx_count_;
 
@@ -130,7 +131,7 @@ void NetService::on_rx(bool binary, const uint8_t* data, size_t len) {
         pong.type = MsgType::Pong;
         pong.ts = msg.ts;
         send(pong);
-        return;
+        return true;
     }
     if (msg.type == MsgType::Hello) {
         Message ack;
@@ -138,7 +139,7 @@ void NetService::on_rx(bool binary, const uint8_t* data, size_t len) {
         ack.seq = msg.seq;
         send(ack);
         send_hello();
-        return;
+        return true;
     }
     if (msg.type == MsgType::Advert) {
         // A phone on this network announced its WebSocket URI.  Only follow
@@ -152,9 +153,10 @@ void NetService::on_rx(bool binary, const uint8_t* data, size_t len) {
             std::lock_guard<std::mutex> lock(pending_mutex_);
             pending_ws_uri_ = msg.uri;
         }
-        return;
+        return true;
     }
     handle(msg);
+    return true;
 }
 
 void NetService::handle(const Message& msg) {
