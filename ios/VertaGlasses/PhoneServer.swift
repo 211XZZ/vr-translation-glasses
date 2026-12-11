@@ -13,23 +13,30 @@ final class PhoneServer {
         let id: UUID
         let conn: NWConnection
         var buffer: [UInt8] = []
+        var headerScanFrom = 0
         var upgraded = false
+        var inFlight = 0
     }
+
+    static let maxHeaderBytes = 8 * 1024
+    static let maxPayloadBytes = 64 * 1024
+    static let maxInFlight = 8
 
     private let queue = DispatchQueue(label: "verta.phone.server")
     private var listener: NWListener?
+    private var wantListening = false
     private var clients: [UUID: Client] = [:]
     // Periodic UDP broadcast that tells glasses on this network where the
     // server lives ({"t":"advert","uri":"ws://<ip>:8765/v1"}).  The glasses
     // retarget their WebSocket client when they receive it, so moving between
     // home and office Wi-Fi (or a hotspot) needs no re-provisioning.
-    private var advertTimer: Timer?
+    private var advertTimer: DispatchSourceTimer?
     private var advertConnection: NWConnection?
     private var advertURI: String = ""
 
     var onClients: ((Int) -> Void)?
     /// Fired once a connection has completed the WebSocket handshake.
-    var onUpgraded: ((Int) -> Void)?
+    var onUpgraded: ((UUID) -> Void)?
     var onLog: ((String) -> Void)?
     var onText: ((String) -> Void)?
     /// Fired whenever the advertised URI changes (network switch).
@@ -37,56 +44,27 @@ final class PhoneServer {
 
     private(set) var port: UInt16 = 8765
 
-    private func bestIPv4() -> String? {
-        var pointer: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&pointer) == 0, let first = pointer else { return nil }
-        defer { freeifaddrs(pointer) }
-        var candidates: [String] = []
-        var cursor: UnsafeMutablePointer<ifaddrs>? = first
-        while let entry = cursor {
-            let flags = entry.pointee.ifa_flags
-            let up = (flags & 0x1) != 0
-            let loopback = (flags & 0x8) != 0
-            if up && !loopback, let addr = entry.pointee.ifa_addr,
-               addr.pointee.sa_family == UInt8(AF_INET) {
-                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                if getnameinfo(addr, socklen_t(addr.pointee.sa_len),
-                               &host, socklen_t(host.count), nil, 0,
-                               NI_NUMERICHOST) == 0 {
-                    let ip = String(cString: host)
-                    if !ip.isEmpty, !candidates.contains(ip) { candidates.append(ip) }
-                }
-            }
-            cursor = entry.pointee.ifa_next
-        }
-        return candidates.first { $0.hasPrefix("192.168.") }
-            ?? candidates.first { $0.hasPrefix("172.20.10.") }   // personal hotspot
-            ?? candidates.first { $0.hasPrefix("10.") }
-            ?? candidates.first { !$0.hasPrefix("169.254.") }
-    }
-
     private func startAdverts() {
         stopAdverts()
-        advertConnection = NWConnection(host: "255.255.255.255", port: 4210, using: .udp)
-        advertConnection?.start(queue: queue)
-        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.queue.async { self.sendAdvert() }
-        }
+        let connection = NWConnection(host: "255.255.255.255", port: 4210, using: .udp)
+        connection.start(queue: queue)
+        advertConnection = connection
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: 5.0)
+        timer.setEventHandler { [weak self] in self?.sendAdvert() }
+        timer.resume()
         advertTimer = timer
-        RunLoop.main.add(timer, forMode: .default)
-        queue.async { [weak self] in self?.sendAdvert() }   // fire once immediately
     }
 
     private func stopAdverts() {
-        advertTimer?.invalidate()
+        advertTimer?.cancel()
         advertTimer = nil
         advertConnection?.cancel()
         advertConnection = nil
     }
 
     private func sendAdvert() {
-        guard let ip = bestIPv4() else { return }
+        guard let ip = LocalAddress.best() else { return }
         let uri = "ws://\(ip):\(port)/v1"
         if uri != advertURI {
             advertURI = uri
@@ -103,32 +81,13 @@ final class PhoneServer {
     func start(port: UInt16 = 8765) {
         stop()
         self.port = port
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        guard let nwPort = NWEndpoint.Port(rawValue: port),
-              let listener = try? NWListener(using: params, on: nwPort) else {
-            onLog?("cannot listen on :\(port)")
-            return
-        }
-        listener.newConnectionHandler = { [weak self] conn in
-            self?.accept(conn)
-        }
-        listener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready:
-                self?.onLog?("listening on :\(port)")
-            case .failed(let error):
-                self?.onLog?("listener failed: \(error)")
-            default:
-                break
-            }
-        }
-        listener.start(queue: queue)
-        self.listener = listener
+        wantListening = true
+        startListener()
         startAdverts()
     }
 
     func stop() {
+        wantListening = false
         stopAdverts()
         listener?.cancel()
         listener = nil
@@ -139,6 +98,63 @@ final class PhoneServer {
             }
             self.clients.removeAll()
             self.onClients?(0)
+        }
+    }
+
+    /// Call when the app returns to the foreground: iOS may have killed the
+    /// listening socket and the broadcast socket while suspended.
+    func ensureListening() {
+        guard wantListening else { return }
+        switch listener?.state {
+        case .none, .some(.failed), .some(.cancelled):
+            startListener()
+        default:
+            break
+        }
+        startAdverts()
+    }
+
+    private func startListener() {
+        listener?.cancel()
+        listener = nil
+        let port = self.port
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        guard let nwPort = NWEndpoint.Port(rawValue: port),
+              let listener = try? NWListener(using: params, on: nwPort) else {
+            onLog?("cannot listen on :\(port)")
+            scheduleListenerRestart()
+            return
+        }
+        listener.newConnectionHandler = { [weak self] conn in
+            self?.accept(conn)
+        }
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            switch state {
+            case .ready:
+                self?.onLog?("listening on :\(port)")
+            case .failed(let error):
+                self?.onLog?("listener failed: \(error)")
+                DispatchQueue.main.async { self?.listenerFailed(listener) }
+            default:
+                break
+            }
+        }
+        listener.start(queue: queue)
+        self.listener = listener
+    }
+
+    private func listenerFailed(_ failed: NWListener?) {
+        guard wantListening, let failed, failed === listener else { return }
+        failed.cancel()
+        listener = nil
+        scheduleListenerRestart()
+    }
+
+    private func scheduleListenerRestart() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.wantListening, self.listener == nil else { return }
+            self.startListener()
         }
     }
 
@@ -194,7 +210,20 @@ final class PhoneServer {
         client.buffer.append(contentsOf: chunk)
 
         if !client.upgraded {
-            guard let headerEnd = indexOfCRLFCRLF(client.buffer) else { return }
+            guard let headerEnd = WebSocketFrameParser.headerEnd(in: client.buffer,
+                                                                 from: client.headerScanFrom) else {
+                if client.buffer.count > Self.maxHeaderBytes {
+                    drop(id)
+                    return
+                }
+                clients[id]?.buffer = client.buffer
+                clients[id]?.headerScanFrom = max(0, client.buffer.count - 3)
+                return
+            }
+            guard headerEnd <= Self.maxHeaderBytes else {
+                drop(id)
+                return
+            }
             let header = String(decoding: client.buffer[0..<headerEnd], as: UTF8.self)
             client.buffer.removeFirst(headerEnd + 4)
             guard let key = headerValue(header, "sec-websocket-key") else {
@@ -211,67 +240,47 @@ final class PhoneServer {
             clients[id] = client
             onLog?("client upgraded")
             onClients?(upgradedCount)
-            onUpgraded?(upgradedCount)
+            onUpgraded?(id)
         }
 
-        parseFrames(id, &client)
-        clients[id] = client
-    }
-
-    private func parseFrames(_ id: UUID, _ client: inout Client) {
-        var buffer = client.buffer
-        while buffer.count >= 2 {
-            let b0 = buffer[0]
-            let b1 = buffer[1]
-            let opcode = b0 & 0x0F
-            let masked = (b1 & 0x80) != 0
-            var length = Int(b1 & 0x7F)
-            var offset = 2
-            if length == 126 {
-                guard buffer.count >= 4 else { break }
-                length = Int(buffer[2]) << 8 | Int(buffer[3])
-                offset = 4
-            } else if length == 127 {
-                guard buffer.count >= 10 else { break }
-                var value: UInt64 = 0
-                for i in 0..<8 { value = value << 8 | UInt64(buffer[2 + i]) }
-                length = Int(value)
-                offset = 10
-            }
-            var mask: [UInt8] = []
-            if masked {
-                guard buffer.count >= offset + 4 else { break }
-                mask = Array(buffer[offset..<offset + 4])
-                offset += 4
-            }
-            guard buffer.count >= offset + length else { break }
-            var payload = Array(buffer[offset..<offset + length])
-            if masked {
-                for i in 0..<length { payload[i] ^= mask[i % 4] }
-            }
-            buffer.removeFirst(offset + length)
-
-            switch opcode {
-            case 0x1:
-                if let text = String(bytes: payload, encoding: .utf8) {
-                    onText?(text)
-                }
-            case 0x8:
-                sendFrame(0x8, [], to: id)
+        var offset = 0
+        parsing: while true {
+            switch WebSocketFrameParser.parse(client.buffer, at: offset,
+                                              maxPayload: Self.maxPayloadBytes) {
+            case .incomplete:
+                break parsing
+            case .violation:
                 drop(id)
                 return
-            case 0x9:
-                sendFrame(0xA, payload, to: id)
-            default:
-                break
+            case let .frame(opcode, payload, next):
+                offset = next
+                switch opcode {
+                case 0x1:
+                    if let text = String(bytes: payload, encoding: .utf8) {
+                        onText?(text)
+                    }
+                case 0x8:
+                    sendFrame(0x8, [], to: id)
+                    drop(id)
+                    return
+                case 0x9:
+                    sendFrame(0xA, payload, to: id)
+                default:
+                    break
+                }
             }
         }
-        client.buffer = buffer
+        if offset > 0 { client.buffer.removeFirst(offset) }
+        // Write back only the read state: sendFrame may have updated inFlight,
+        // and a dropped client must stay dropped.
+        clients[id]?.buffer = client.buffer
     }
 
-    private func sendFrame(_ opcode: UInt8, _ payload: [UInt8], to id: UUID) {
+    private func sendFrame(_ opcode: UInt8, _ payload: [UInt8], to id: UUID,
+                           droppable: Bool = false) {
         // Only upgraded connections can receive WebSocket frames.
         guard let client = clients[id], client.upgraded else { return }
+        if droppable, client.inFlight >= Self.maxInFlight { return }
         var frame: [UInt8] = [0x80 | opcode]
         let count = payload.count
         if count < 126 {
@@ -291,32 +300,34 @@ final class PhoneServer {
             frame.append(contentsOf: bytes)
         }
         frame.append(contentsOf: payload)
-        client.conn.send(content: Data(frame), completion: .contentProcessed { _ in })
+        clients[id]?.inFlight += 1
+        client.conn.send(content: Data(frame), completion: .contentProcessed { [weak self] _ in
+            self?.clients[id]?.inFlight -= 1
+        })
     }
 
     // MARK: - send
 
-    func send(_ text: String) {
+    /// Broadcast to every upgraded client.  `droppable` messages are skipped
+    /// for a client that is not keeping up.
+    func send(_ text: String, droppable: Bool = false) {
         let payload = Array(text.utf8)
         queue.async { [weak self] in
             guard let self else { return }
-            for id in self.clients.keys {
-                self.sendFrame(0x1, payload, to: id)
+            for id in Array(self.clients.keys) {
+                self.sendFrame(0x1, payload, to: id, droppable: droppable)
             }
+        }
+    }
+
+    func send(_ text: String, to id: UUID) {
+        let payload = Array(text.utf8)
+        queue.async { [weak self] in
+            self?.sendFrame(0x1, payload, to: id)
         }
     }
 
     // MARK: - helpers
-
-    private func indexOfCRLFCRLF(_ bytes: [UInt8]) -> Int? {
-        guard bytes.count >= 4 else { return nil }
-        for i in 0...(bytes.count - 4) {
-            if bytes[i] == 13, bytes[i + 1] == 10, bytes[i + 2] == 13, bytes[i + 3] == 10 {
-                return i
-            }
-        }
-        return nil
-    }
 
     private func headerValue(_ header: String, _ name: String) -> String? {
         for line in header.split(separator: "\r\n") {

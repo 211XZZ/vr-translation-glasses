@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,7 +19,13 @@
 namespace vtg {
 
 enum class RxKind { Text, Binary };
-using RxCallback = std::function<void(RxKind, const uint8_t*, size_t)>;
+
+struct RxSource {
+    uint32_t ipv4 = 0;             // network byte order; 0 for the WebSocket server
+    std::function<void()> accept;  // adopt the sender as reply peer (UDP only)
+};
+// The session layer calls src.accept() only for messages that parsed.
+using RxCallback = std::function<void(RxKind, const uint8_t*, size_t, const RxSource&)>;
 
 class Transport {
 public:
@@ -48,13 +55,18 @@ public:
 private:
     static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* data);
     void on_event(esp_websocket_event_data_t* ev);
+    esp_err_t open();
 
     std::string uri_;
     esp_websocket_client_handle_t client_ = nullptr;
     RxCallback cb_;
     std::atomic<bool> up_{false};
+    int backoff_ms_ = 1000;
     std::string text_assembly_;
     std::vector<uint8_t> bin_assembly_;
+    // Set when a frame overflowed; the rest of it is discarded.
+    bool text_drop_ = false;
+    bool bin_drop_ = false;
 };
 
 class UdpTransport final : public Transport {
@@ -78,7 +90,8 @@ private:
     RxCallback cb_;
     TaskHandle_t task_ = nullptr;
     std::atomic<bool> running_{false};
-    std::atomic<bool> has_peer_{false};
+    mutable std::mutex peer_mutex_;
+    bool has_peer_ = false;
     uint32_t peer_addr_ = 0;
     uint16_t peer_port_ = 0;
     uint32_t peer_seen_ms_ = 0;

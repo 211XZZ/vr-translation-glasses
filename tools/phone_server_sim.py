@@ -29,16 +29,38 @@ import argparse
 import asyncio
 import json
 import sys
-from typing import Set
+import threading
+from typing import Optional, Set
 
 from aiohttp import WSMsgType, web
 
 CLIENTS: Set[web.WebSocketResponse] = set()
-SEQ = 0
+SEND_TIMEOUT_S = 2.0
 
 
 def ndjson(obj: dict) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def as_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+async def handle_message(ws: web.WebSocketResponse, data: dict) -> None:
+    kind = data.get("t")
+    if kind == "hello":
+        print("hello id=%s fw=%s model=%s" % (
+            data.get("id"), data.get("fw"), data.get("model")), flush=True)
+        await ws.send_str(ndjson({"v": 1, "t": "hello_ack",
+                                  "seq": as_int(data.get("seq", 0))}))
+    elif kind == "ping":
+        await ws.send_str(ndjson({"v": 1, "t": "pong", "ts": data.get("ts", 0)}))
+    elif kind == "status":
+        print("status battery=%s rssi=%s" % (
+            data.get("battery"), data.get("rssi")), flush=True)
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
@@ -51,19 +73,14 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
             if msg.type == WSMsgType.TEXT:
                 try:
                     data = json.loads(msg.data)
-                except json.JSONDecodeError:
+                except ValueError:
                     continue
-                kind = data.get("t")
-                if kind == "hello":
-                    print("hello id=%s fw=%s model=%s" % (
-                        data.get("id"), data.get("fw"), data.get("model")), flush=True)
-                    await ws.send_str(ndjson({"v": 1, "t": "hello_ack",
-                                              "seq": int(data.get("seq", 0))}))
-                elif kind == "ping":
-                    await ws.send_str(ndjson({"v": 1, "t": "pong", "ts": data.get("ts", 0)}))
-                elif kind == "status":
-                    print("status battery=%s rssi=%s" % (
-                        data.get("battery"), data.get("rssi")), flush=True)
+                if not isinstance(data, dict):
+                    continue
+                try:
+                    await handle_message(ws, data)
+                except Exception as exc:  # noqa: BLE001
+                    print("cannot handle %r: %s" % (msg.data[:120], exc), flush=True)
             elif msg.type == WSMsgType.BINARY:
                 print("binary uplink %d bytes (ignored)" % len(msg.data), flush=True)
     finally:
@@ -76,27 +93,40 @@ async def broadcast(text: str) -> None:
     if not CLIENTS:
         print("(no glasses connected)")
         return
-    for ws in list(CLIENTS):
+
+    async def send_one(ws: web.WebSocketResponse) -> None:
         try:
-            await ws.send_str(text)
+            await asyncio.wait_for(ws.send_str(text), SEND_TIMEOUT_S)
         except Exception:  # noqa: BLE001
             CLIENTS.discard(ws)
 
+    await asyncio.gather(*(send_one(ws) for ws in list(CLIENTS)))
+
 
 class Sub:
-    """Small helper that mirrors what the Android service will do."""
+    """Small helper that mirrors what the Android service will do.
+
+    A sentence gets its id when it starts; its partials and its final share it.
+    """
 
     def __init__(self) -> None:
         self.ident = 0
+        self.current: Optional[int] = None
+
+    def _sentence_id(self) -> int:
+        if self.current is None:
+            self.ident += 1
+            self.current = self.ident
+        return self.current
 
     async def partial(self, text: str, ttl: int = 3000) -> None:
-        await broadcast(ndjson({"v": 1, "t": "sub", "id": self.ident,
+        await broadcast(ndjson({"v": 1, "t": "sub", "id": self._sentence_id(),
                                 "k": "partial", "txt": text, "ttl": ttl}))
 
     async def final(self, text: str, src: str = "", ttl: int = 8000) -> None:
-        self.ident += 1
-        body = {"v": 1, "t": "sub", "id": self.ident, "k": "final",
+        body = {"v": 1, "t": "sub", "id": self._sentence_id(), "k": "final",
                 "txt": text, "ttl": ttl}
+        self.current = None
         if src:
             body["src"] = src
         await broadcast(ndjson(body))
@@ -107,10 +137,24 @@ class Sub:
 
 async def stdin_loop(sub: Sub) -> None:
     loop = asyncio.get_running_loop()
+    lines: "asyncio.Queue[str]" = asyncio.Queue()
+
+    def reader() -> None:
+        while True:
+            line = sys.stdin.readline()
+            try:
+                loop.call_soon_threadsafe(lines.put_nowait, line)
+            except RuntimeError:
+                return
+            if not line:
+                return
+
+    threading.Thread(target=reader, name="stdin", daemon=True).start()
     while True:
-        line = await loop.run_in_executor(None, sys.stdin.readline)
+        line = await lines.get()
         if not line:
-            return
+            print("stdin closed; server keeps running (Ctrl-C to stop)", flush=True)
+            await asyncio.Event().wait()
         text = line.strip()
         if text:
             await sub.final(text)
@@ -129,10 +173,14 @@ async def demo(sub: Sub) -> None:
     await sub.clear()
 
 
+async def index(_request: web.Request) -> web.Response:
+    return web.Response(text="Verta phone server\n")
+
+
 async def amain(args: argparse.Namespace) -> None:
     app = web.Application()
     app.router.add_get("/v1", ws_handler)
-    app.router.add_get("/", lambda r: web.Response(text="Verta phone server\n"))
+    app.router.add_get("/", index)
     runner = web.AppRunner(app, shutdown_timeout=1.0)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", args.port)

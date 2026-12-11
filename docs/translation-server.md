@@ -45,7 +45,7 @@ AP Verta-XXXX   密码 vertaglass
 ## 2. 配置云端 API
 
 只需要 **一个** provider。Key 不要写进代码或提交到仓库：可以 `export` 到环境变量，
-也可以写进 `tools/.env`（服务端启动时会自动加载，**真实环境变量优先**，所以临时覆盖很方便）：
+也可以写进 `tools/.env`（服务端启动时会自动加载，路径按脚本所在目录解析，从哪个目录启动都行；**真实环境变量优先**，所以临时覆盖很方便）。需要 Python 3.9+。云端请求超时 15 秒，遇到 429/5xx/超时自动重试一次：
 
 ```bash
 cp tools/.env.example tools/.env && chmod 600 tools/.env
@@ -175,6 +175,7 @@ python3 tools/translate_server.py --provider openai --device 2
 | `--max-utterance-ms` | 12000 | 一句话最长 12 秒，强制切段 |
 | `--partials` / `--no-partials` | on | OpenAI 逐字上屏开关 |
 | `--ttl` | 8000 | 字幕在屏幕上停留的毫秒数 |
+| `--mic-timeout` | 5.0 | 麦克风这么多秒没数据（如 USB/蓝牙麦拔掉）就自动重开 |
 
 一句话的延迟 ≈ 停顿判定（0.65 s）+ 识别（0.5–1.5 s）+ 翻译（0.3–1 s）。
 
@@ -225,7 +226,7 @@ Hello, where is gate B12? || 你好，B12 登机口在哪里？
   `http://x.x.x.x/`，改 “Translation server” 那一栏保存即可，Wi-Fi 两栏留空表示不改。
   （这条走的是 STA 模式下 80 端口的设置页，见 [`docs/ota.md`](ota.md)。）
 - 想同时显示原文：给眼镜发配置 `{"v":1,"t":"cfg","show_src":true}`，或在 `menuconfig` 里打开 `VTG_SHOW_SOURCE`
-- 鉴权（可选）：`--token abc123`，眼镜的 URI 要写成 `ws://IP:8765/v1?token=abc123`
+- 鉴权（可选）：`--token abc123`，眼镜的 URI 要写成 `ws://IP:8765/v1?token=abc123`（访问日志只记路径，不会打印 token）
 
 ---
 

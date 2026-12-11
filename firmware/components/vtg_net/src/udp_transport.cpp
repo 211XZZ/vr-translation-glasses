@@ -50,7 +50,7 @@ esp_err_t UdpTransport::start(RxCallback cb) {
     }
 
     running_.store(true);
-    if (xTaskCreate(&UdpTransport::task_entry, "udp_rx", 4096, this, 4, &task_) != pdPASS) {
+    if (xTaskCreate(&UdpTransport::task_entry, "udp_rx", 6144, this, 4, &task_) != pdPASS) {
         stop();
         return ESP_ERR_NO_MEM;
     }
@@ -77,34 +77,46 @@ void UdpTransport::task_entry(void* arg) {
 
 void UdpTransport::loop() {
     uint8_t buf[1500];
+    sockaddr_in src = {};
+    RxSource source;
+    source.accept = [this, &src] {
+        std::lock_guard<std::mutex> lock(peer_mutex_);
+        peer_addr_ = src.sin_addr.s_addr;
+        peer_port_ = ntohs(src.sin_port);
+        peer_seen_ms_ = now_ms();
+        has_peer_ = true;
+    };
     while (running_.load()) {
-        sockaddr_in src = {};
+        src = {};
         socklen_t slen = sizeof(src);
         const int n = recvfrom(sock_, buf, sizeof(buf) - 1, 0,
                                reinterpret_cast<sockaddr*>(&src), &slen);
         if (n <= 0) continue;
         buf[n] = 0;
 
-        peer_addr_ = src.sin_addr.s_addr;
-        peer_port_ = ntohs(src.sin_port);
-        peer_seen_ms_ = now_ms();
-        has_peer_.store(true);
-
-        if (cb_) cb_(RxKind::Text, buf, static_cast<size_t>(n));
+        source.ipv4 = src.sin_addr.s_addr;
+        if (cb_) cb_(RxKind::Text, buf, static_cast<size_t>(n), source);
     }
 }
 
 bool UdpTransport::connected() const {
-    return has_peer_.load() && (now_ms() - peer_seen_ms_) < kPeerTimeoutMs;
+    std::lock_guard<std::mutex> lock(peer_mutex_);
+    return has_peer_ && (now_ms() - peer_seen_ms_) < kPeerTimeoutMs;
 }
 
 esp_err_t UdpTransport::send_text(std::string_view text) {
-    if (sock_ < 0 || !connected()) return ESP_ERR_INVALID_STATE;
+    if (sock_ < 0) return ESP_ERR_INVALID_STATE;
 
     sockaddr_in dst = {};
     dst.sin_family = AF_INET;
-    dst.sin_addr.s_addr = peer_addr_;
-    dst.sin_port = htons(peer_port_);
+    {
+        std::lock_guard<std::mutex> lock(peer_mutex_);
+        if (!has_peer_ || (now_ms() - peer_seen_ms_) >= kPeerTimeoutMs) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        dst.sin_addr.s_addr = peer_addr_;
+        dst.sin_port = htons(peer_port_);
+    }
     const int n = sendto(sock_, text.data(), text.size(), 0,
                          reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
     return n == static_cast<int>(text.size()) ? ESP_OK : ESP_FAIL;

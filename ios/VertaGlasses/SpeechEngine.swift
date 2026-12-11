@@ -7,37 +7,46 @@ import Speech
 /// The on-device recogniser allows only **one** active task, so running a
 /// zh-CN and an en-US task at the same time silently kills both.  Instead we
 /// run exactly one task and switch its locale based on what the last sentence
-/// turned out to be: Chinese → zh-CN, English → en-US.  A watchdog reverts to
-/// zh-CN if the English model hears speech but produces nothing (which is what
-/// happens when the user speaks Chinese while the en model is active).
+/// turned out to be: Chinese → zh-CN, English → en-US.
 ///
 /// The audio engine and its tap stay alive for the whole session; only the
 /// recognition task is replaced, so no audio is lost and long sentences
 /// accumulate across task restarts.
 final class SpeechEngine {
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var recognizerLocale = ""
+    private lazy var englishRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var task: SFSpeechRecognitionTask?
+    private var taskGeneration = 0
+    private var taskStartedAt = Date()
+    private var taskOnDevice = true
 
     private var want = false
     private var running = false
     private var tapInstalled = false
     private var restartWork: DispatchWorkItem?
-    private var routeObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var watchdog: Timer?
 
     private var committed = ""
     private var live = ""
-    private var lastVoiceAt = Date()
-    private var buffer: [Float] = []
-    private var bufferFormat: AVAudioFormat?
-    private var speechSinceReset = false
     private var lastTextAt = Date()
     private var lastTextChangeAt = Date()
     private var handlingRouteChange = false
     private var forcedLocale = false
+    private var pendingLocale: String?
+    private(set) var echoGuard = false
+
+    // Shared with the realtime audio tap: only touch under `lock`.
+    private let lock = NSLock()
+    private var sharedRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var ring = SampleRing(capacity: 0)
+    private var ringFormat: AVAudioFormat?
+    private var sharedLastVoiceAt = Date()
+    private var sharedSpeechSinceReset = false
+    private var sharedMuted = false
 
     private(set) var locale = "zh-CN"
 
@@ -46,6 +55,16 @@ final class SpeechEngine {
 
     /// Everything recognised for the current sentence so far.
     var liveText: String { committed + live }
+
+    private var request: SFSpeechAudioBufferRecognitionRequest? {
+        get { lock.lock(); defer { lock.unlock() }; return sharedRequest }
+        set { lock.lock(); sharedRequest = newValue; lock.unlock() }
+    }
+
+    private var lastVoiceAt: Date {
+        get { lock.lock(); defer { lock.unlock() }; return sharedLastVoiceAt }
+        set { lock.lock(); sharedLastVoiceAt = newValue; lock.unlock() }
+    }
 
     func secondsSinceVoice() -> TimeInterval { Date().timeIntervalSince(lastVoiceAt) }
     func secondsSinceText() -> TimeInterval { Date().timeIntervalSince(lastTextAt) }
@@ -66,10 +85,7 @@ final class SpeechEngine {
     // MARK: - lifecycle
 
     func start() {
-        for key in ["dbg_primary_text", "dbg_primary_error", "dbg_route_change", "dbg_input"] {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        observeRouteChanges()
+        observeSession()
         startWatchdog()
         guard !want else { return }
         want = true
@@ -90,6 +106,8 @@ final class SpeechEngine {
     func stop() {
         want = false
         running = false
+        watchdog?.invalidate()
+        watchdog = nil
         teardown()
         onState?("已停止")
     }
@@ -117,17 +135,22 @@ final class SpeechEngine {
     }
 
     /// Whether any speech was captured since the last utterance boundary.
-    var hasSpeechSinceReset: Bool { speechSinceReset }
+    var hasSpeechSinceReset: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sharedSpeechSinceReset
+    }
 
     /// Re-run the buffered audio through the English model.  This replaces the
     /// old "switch locale while listening" trick, which could get stuck: the
     /// English model turns Chinese into plausible-looking words, so the text
     /// kept changing and the switch never reverted.
     func transcribeEnglish(completion: @escaping (String) -> Void) {
-        let samples = buffer
-        let format = bufferFormat
+        lock.lock()
+        let samples = ring.snapshot()
+        let format = ringFormat
+        lock.unlock()
         guard !samples.isEmpty, let format,
-              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+              let recognizer = englishRecognizer,
               recognizer.isAvailable else {
             completion("")
             return
@@ -170,44 +193,97 @@ final class SpeechEngine {
 
     /// Begin the next sentence, switching language if needed.
     func beginUtterance(locale newLocale: String) {
-        buffer.removeAll(keepingCapacity: true)
-        speechSinceReset = false
+        pendingLocale = nil
         locale = newLocale
-        UserDefaults.standard.set(locale, forKey: "dbg_locale")
-        committed = ""
-        live = ""
-        lastTextChangeAt = Date()
+        resetUtteranceState()
         guard want, running else { return }
         restartTask()
+    }
+
+    /// Begin the next sentence in the locale a late result asked for, if any.
+    func beginNextUtterance(defaultLocale: String) {
+        beginUtterance(locale: pendingLocale ?? defaultLocale)
+    }
+
+    /// A result for an earlier sentence arrived late: switch now only if
+    /// nothing is being captured, otherwise at the next utterance boundary.
+    func setLocaleForNext(_ identifier: String) {
+        guard !forcedLocale else { return }
+        guard identifier != locale else {
+            pendingLocale = nil
+            return
+        }
+        if liveText.isEmpty && !hasSpeechSinceReset {
+            beginUtterance(locale: identifier)
+        } else {
+            pendingLocale = identifier
+        }
     }
 
     /// Use this locale for the next sentence.
     func setLocale(_ identifier: String) {
+        pendingLocale = nil
         guard identifier != locale else { return }
         locale = identifier
-        UserDefaults.standard.set(locale, forKey: "dbg_locale")
         guard want, running else { return }
         committed = ""
         live = ""
         restartTask()
     }
 
+    /// Drop the current utterance (text and buffered audio) and restart.
     func resetUtterance() {
-        committed = ""
-        live = ""
+        resetUtteranceState()
         guard want, running else { return }
         restartTask()
+    }
+
+    /// While the phone itself is talking, ignore what the microphone hears;
+    /// when it stops, discard the echo and start a clean utterance.
+    func setEchoGuard(_ on: Bool) {
+        guard on != echoGuard else { return }
+        echoGuard = on
+        lock.lock()
+        sharedMuted = on
+        lock.unlock()
+        if !on { resetUtterance() }
+    }
+
+    private func resetUtteranceState() {
+        lock.lock()
+        ring.removeAll()
+        sharedSpeechSinceReset = false
+        lock.unlock()
+        committed = ""
+        live = ""
+        lastTextChangeAt = Date()
     }
 
     // MARK: - watchdog
 
-    /// The recogniser language is never switched while listening any more.
-    /// English audio is handled after the utterance by re-running the buffered
-    /// audio through the English model (`transcribeEnglish`), which cannot get
-    /// stuck the way the old flip-flop watchdog did.
+    /// Server-based recognition stops after about a minute, so a long session
+    /// rotates the task at a pause.  On-device recognition has no such limit.
     private func startWatchdog() {
         watchdog?.invalidate()
-        watchdog = nil
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.rotateIfNeeded()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
+    }
+
+    private func rotateIfNeeded() {
+        guard want, running, task != nil, !taskOnDevice, restartWork == nil, !echoGuard,
+              Date().timeIntervalSince(taskStartedAt) > 50,
+              secondsSinceAudio() > 0.4 else { return }
+        let oldRequest = request
+        let oldTask = task
+        committed += live
+        live = ""
+        // The new request takes over the tap before the old one ends: no gap.
+        startTask()
+        oldRequest?.endAudio()
+        oldTask?.cancel()
     }
 
     /// Pin the language (used by read-aloud practice).
@@ -225,13 +301,19 @@ final class SpeechEngine {
 
     // MARK: - audio
 
+    private func invalidateTask() {
+        taskGeneration += 1
+        let oldRequest = request
+        request = nil
+        oldRequest?.endAudio()
+        task?.cancel()
+        task = nil
+    }
+
     private func teardown() {
         restartWork?.cancel()
         restartWork = nil
-        request?.endAudio()
-        task?.cancel()
-        request = nil
-        task = nil
+        invalidateTask()
         live = ""
         engine.stop()
         if tapInstalled {
@@ -261,9 +343,6 @@ final class SpeechEngine {
             if let phone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
                 try? session.setPreferredInput(phone)
             }
-            UserDefaults.standard.set(
-                session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ","),
-                forKey: "dbg_input")
         } catch {
             onState?("音频会话：\(error.localizedDescription)")
             running = false
@@ -277,28 +356,17 @@ final class SpeechEngine {
             running = false
             return false
         }
-        lastVoiceAt = Date()
+        lock.lock()
+        // keep the last ~8 s so the sentence can be re-run through the
+        // other language model when the first guess was wrong
+        if ringFormat?.sampleRate != format.sampleRate {
+            ring = SampleRing(capacity: Int(format.sampleRate * 8))
+        }
+        ringFormat = format
+        sharedLastVoiceAt = Date()
+        lock.unlock()
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.request?.append(buffer)
-            if let channel = buffer.floatChannelData?[0] {
-                let frames = Int(buffer.frameLength)
-                var sum: Float = 0
-                for i in 0..<frames { sum += channel[i] * channel[i] }
-                let rms = (sum / Float(max(frames, 1))).squareRoot()
-                if rms > 0.004 {
-                    self.lastVoiceAt = Date()
-                    self.speechSinceReset = true
-                }
-                // keep the last ~8 s so the sentence can be re-run through the
-                // other language model when the first guess was wrong
-                self.bufferFormat = format
-                let limit = Int(format.sampleRate * 8)
-                if self.buffer.count + frames > limit {
-                    self.buffer.removeFirst(min(self.buffer.count, self.buffer.count + frames - limit))
-                }
-                self.buffer.append(contentsOf: UnsafeBufferPointer(start: channel, count: frames))
-            }
+            self?.ingest(buffer)
         }
         tapInstalled = true
         engine.prepare()
@@ -312,18 +380,41 @@ final class SpeechEngine {
         return true
     }
 
+    /// Runs on the realtime audio thread.
+    private func ingest(_ buffer: AVAudioPCMBuffer) {
+        var rms: Float = 0
+        let channel = buffer.floatChannelData?[0]
+        let frames = Int(buffer.frameLength)
+        if let channel {
+            var sum: Float = 0
+            for i in 0..<frames { sum += channel[i] * channel[i] }
+            rms = (sum / Float(max(frames, 1))).squareRoot()
+        }
+        lock.lock()
+        let target = sharedRequest
+        if !sharedMuted, let channel {
+            if rms > 0.004 {
+                sharedLastVoiceAt = Date()
+                sharedSpeechSinceReset = true
+            }
+            ring.append(UnsafeBufferPointer(start: channel, count: frames))
+        }
+        lock.unlock()
+        target?.append(buffer)
+    }
+
     // MARK: - recognition task
 
     private func startTask() {
-        recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale))
+        if recognizer == nil || recognizerLocale != locale {
+            recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale))
+            recognizerLocale = locale
+        }
         guard let recognizer, recognizer.isAvailable else {
             onState?("识别器不可用")
             running = false
             return
         }
-        UserDefaults.standard.set(
-            "locale=\(locale) onDevice=\(recognizer.supportsOnDeviceRecognition)",
-            forKey: "dbg_engine")
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -331,14 +422,20 @@ final class SpeechEngine {
         request.addsPunctuation = true
         // On-device only: no network, no server quota.  Supported for both
         // zh-CN and en-US on current iOS.
-        if recognizer.supportsOnDeviceRecognition {
+        taskOnDevice = recognizer.supportsOnDeviceRecognition
+        if taskOnDevice {
             request.requiresOnDeviceRecognition = true
         }
+        taskGeneration += 1
+        let generation = taskGeneration
         self.request = request
+        taskStartedAt = Date()
 
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            guard let self else { return }
-            if let result {
+            // A cancelled task keeps calling back: never let it touch the new one.
+            guard let self, generation == self.taskGeneration else { return }
+            let ended = (result?.isFinal ?? false) || error != nil
+            if let result, !self.echoGuard {
                 let newText = result.bestTranscription.formattedString
                 if newText != self.live {
                     self.live = newText
@@ -346,15 +443,10 @@ final class SpeechEngine {
                 }
                 self.noteRecognizerActivity()
                 let full = self.committed + self.live
-                UserDefaults.standard.set(full, forKey: "dbg_primary_text")
                 DispatchQueue.main.async { self.onPartial?(full) }
-                if result.isFinal {
-                    self.commitAndRestart()
-                    return
-                }
             }
-            if let error {
-                UserDefaults.standard.set(error.localizedDescription, forKey: "dbg_primary_error")
+            if ended {
+                if self.echoGuard { self.live = "" }
                 self.commitAndRestart()
             }
         }
@@ -365,10 +457,7 @@ final class SpeechEngine {
     private func commitAndRestart() {
         committed += live
         live = ""
-        request?.endAudio()
-        request = nil
-        task?.cancel()
-        task = nil
+        invalidateTask()
         scheduleRestart()
     }
 
@@ -385,22 +474,65 @@ final class SpeechEngine {
     }
 
     private func restartTask() {
-        request?.endAudio()
-        request = nil
-        task?.cancel()
-        task = nil
+        restartWork?.cancel()
+        restartWork = nil
+        invalidateTask()
         guard want, running else { return }
         startTask()
     }
 
-    // MARK: - route changes
+    // MARK: - audio session events
 
-    private func observeRouteChanges() {
-        guard routeObserver == nil else { return }
-        routeObserver = NotificationCenter.default.addObserver(
+    private func observeSession() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil, queue: .main) { [weak self] note in
             self?.handleRouteChange(note)
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main) { [weak self] note in
+            self?.handleInterruption(note)
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            self?.handleMediaServicesReset()
+        })
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        let raw = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+        guard let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            committed += live
+            pause()
+            onState?("音频被打断")
+        case .ended:
+            resume()
+        @unknown default:
+            break
+        }
+    }
+
+    /// The media server restarted: every audio object is invalid, so build a
+    /// new engine and tap.
+    private func handleMediaServicesReset() {
+        guard want else { return }
+        restartWork?.cancel()
+        restartWork = nil
+        invalidateTask()
+        committed += live
+        live = ""
+        tapInstalled = false
+        engine = AVAudioEngine()
+        running = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.want, self.running else { return }
+            self.begin()
         }
     }
 
@@ -415,7 +547,6 @@ final class SpeechEngine {
         guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
                 || reason == .routeConfigurationChange else { return }
         handlingRouteChange = true
-        UserDefaults.standard.set("route \(reason.rawValue)", forKey: "dbg_route_change")
         // Keep the text so far; rebuild the engine on the new route.
         committed += live
         live = ""

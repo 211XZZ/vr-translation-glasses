@@ -31,30 +31,56 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hmac
+import importlib.util
 import io
 import json
 import logging
 import math
 import os
-import queue
 import signal
 import socket
 import sys
-import tempfile
+import threading
 import time
 import wave
 from array import array
 from collections import deque
-from dataclasses import dataclass, field
-from typing import Callable, Deque, List, Optional, Sequence, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 try:
-    from aiohttp import ClientSession, FormData, WSMsgType, web
+    from aiohttp import (
+        ClientConnectionError, ClientSession, ClientTimeout, FormData, WSMsgType, web,
+    )
+    from aiohttp.abc import AbstractAccessLogger
 except ImportError:  # pragma: no cover
     sys.stderr.write("aiohttp is required:  python3 -m pip install -r tools/requirements.txt\n")
     raise
 
+try:
+    import audioop  # removed in Python 3.13
+except ImportError:  # pragma: no cover
+    audioop = None  # type: ignore[assignment]
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None  # type: ignore[assignment]
+
 LOG = logging.getLogger("verta")
+HERE = Path(__file__).resolve().parent
+
+CHUNK_MS = 30
+OVERLAP_MS = 300
+MIC_CHECK_S = 2.0
+UTTERANCE_BACKLOG = 8
+SEND_TIMEOUT_S = 2.0
+HTTP_TIMEOUT = ClientTimeout(total=15, sock_connect=3)
+RETRY_STATUS = frozenset((429, 500, 502, 503, 504))
+RETRY_DELAY_S = 1.0
 
 # --------------------------------------------------------------------------- #
 # Protocol helpers
@@ -147,7 +173,7 @@ class Hub:
     """Connected glasses + fan-out of subtitle messages."""
 
     def __init__(self) -> None:
-        self.clients: set[web.WebSocketResponse] = set()
+        self.clients: Dict[web.WebSocketResponse, web.Request] = {}
         self.last: Deque[dict] = deque(maxlen=20)
         self.next_id = 1
         self.rx = 0
@@ -160,17 +186,34 @@ class Hub:
         self.next_id = self.next_id + 1 if self.next_id < 0xFFFFFFFF else 1
         return ident
 
+    def drop(self, ws: web.WebSocketResponse) -> None:
+        request = self.clients.pop(ws, None)
+        transport = request.transport if request is not None else None
+        if transport is not None:
+            transport.abort()
+
+    async def _send_one(self, ws: web.WebSocketResponse, line: str) -> bool:
+        try:
+            await asyncio.wait_for(ws.send_str(line), SEND_TIMEOUT_S)
+            return True
+        except asyncio.TimeoutError:
+            LOG.warning("glasses too slow (> %.1f s), dropping connection", SEND_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("send failed: %s", exc)
+        self.drop(ws)
+        return False
+
     async def _send(self, line: str) -> int:
-        sent = 0
+        targets = []
         for ws in list(self.clients):
             if ws.closed:
-                self.clients.discard(ws)
-                continue
-            try:
-                await ws.send_str(line)
-                sent += 1
-            except (ConnectionResetError, RuntimeError):
-                self.clients.discard(ws)
+                self.clients.pop(ws, None)
+            else:
+                targets.append(ws)
+        if not targets:
+            return 0
+        results = await asyncio.gather(*(self._send_one(ws, line) for ws in targets))
+        sent = sum(1 for ok in results if ok)
         if sent:
             self.tx += 1
         return sent
@@ -221,16 +264,17 @@ def wav_bytes(pcm: bytes, rate: int) -> bytes:
 
 
 def rms16(chunk: bytes) -> float:
-    try:
-        import audioop  # deprecated, removed in 3.13
-
+    if audioop is not None:
         return float(audioop.rms(chunk, 2))
-    except Exception:
-        samples = array("h")
-        samples.frombytes(chunk[: len(chunk) // 2 * 2])
-        if not samples:
-            return 0.0
-        return math.sqrt(sum(v * v for v in samples) / len(samples))
+    data = chunk[: len(chunk) // 2 * 2]
+    if not data:
+        return 0.0
+    if np is not None:
+        samples = np.frombuffer(data, dtype=np.int16).astype(np.float64)
+        return float(np.sqrt(np.mean(samples * samples)))
+    arr = array("h")
+    arr.frombytes(data)
+    return math.sqrt(sum(v * v for v in arr) / len(arr))
 
 
 def lan_ip() -> str:
@@ -245,9 +289,15 @@ def lan_ip() -> str:
 
 
 class Microphone:
-    """sounddevice capture -> thread-safe queue of s16le chunks."""
+    """sounddevice capture -> asyncio queue of s16le chunks."""
 
-    def __init__(self, rate: int, device: Optional[int], block_ms: int = 30) -> None:
+    def __init__(
+        self,
+        rate: int,
+        device: Optional[int],
+        loop: asyncio.AbstractEventLoop,
+        block_ms: int = CHUNK_MS,
+    ) -> None:
         try:
             import sounddevice as sd
         except ImportError as exc:  # pragma: no cover
@@ -257,8 +307,11 @@ class Microphone:
             ) from exc
         self._sd = sd
         self.rate = rate
+        self.device = device
+        self.loop = loop
         self.blocksize = max(1, int(rate * block_ms / 1000))
-        self.q: "queue.Queue[bytes]" = queue.Queue(maxsize=400)
+        self.q: "asyncio.Queue[bytes]" = asyncio.Queue(maxsize=400)
+        self.last_data = time.monotonic()
         self.stream = sd.RawInputStream(
             samplerate=rate,
             blocksize=self.blocksize,
@@ -272,13 +325,22 @@ class Microphone:
         if status:
             LOG.debug("audio status: %s", status)
         try:
-            self.q.put_nowait(bytes(indata))
-        except queue.Full:
-            pass  # drop oldest? better to drop new than block the audio thread
+            self.loop.call_soon_threadsafe(self._put, bytes(indata))
+        except RuntimeError:
+            pass
+
+    def _put(self, chunk: bytes) -> None:
+        self.last_data = time.monotonic()
+        try:
+            self.q.put_nowait(chunk)
+        except asyncio.QueueFull:
+            pass
 
     def start(self) -> None:
         self.stream.start()
-        LOG.info("microphone open: %d Hz, block %d frames", self.rate, self.blocksize)
+        self.last_data = time.monotonic()
+        LOG.info("microphone open: %d Hz, block %d frames, device %s",
+                 self.rate, self.blocksize, self.device)
 
     def stop(self) -> None:
         try:
@@ -287,32 +349,56 @@ class Microphone:
         except Exception:
             pass
 
-    def get(self, timeout: float = 1.0) -> Optional[bytes]:
+    def stalled(self, timeout_s: float) -> bool:
         try:
-            return self.q.get(timeout=timeout)
-        except queue.Empty:
-            return None
+            active = bool(self.stream.active)
+        except Exception:  # noqa: BLE001
+            active = False
+        return not active or time.monotonic() - self.last_data > timeout_s
+
+    async def get(self) -> bytes:
+        return await self.q.get()
 
 
 # --------------------------------------------------------------------------- #
 # Backends
 # --------------------------------------------------------------------------- #
 
-PartialFn = Callable[[str, str], "asyncio.Future"]
+PartialFn = Callable[[str, str], Awaitable[None]]
+SourceFn = Callable[[str], Awaitable[None]]
+
+
+def whisper_input(wav: bytes) -> Any:
+    with wave.open(io.BytesIO(wav), "rb") as w:
+        rate = w.getframerate()
+        frames = w.readframes(w.getnframes())
+    if np is None or rate != 16000:
+        return io.BytesIO(wav)
+    return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 class LocalWhisper:
     """faster-whisper on this machine: free, private, no API quota."""
 
     def __init__(self, model_size: str, device: str, compute_type: str, language: str) -> None:
-        try:
-            from faster_whisper import WhisperModel
-        except ImportError as exc:  # pragma: no cover
+        if importlib.util.find_spec("faster_whisper") is None:
             raise RuntimeError(
                 "faster-whisper is not installed: "
                 "python3 -m pip install -r tools/requirements-local-stt.txt"
-            ) from exc
+            )
+        self.model_size = model_size
+        self.device = device
+        self.compute_type = compute_type
         self.language = None if language in ("", "auto") else language
+        self.model: Any = None
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whisper")
+
+    def _load_sync(self) -> None:
+        if self.model is not None:
+            return
+        from faster_whisper import WhisperModel
+
+        model_size, device, compute_type = self.model_size, self.device, self.compute_type
         LOG.info("loading faster-whisper %s (%s/%s)...", model_size, device, compute_type)
         # Prefer the cached snapshot: without this faster-whisper asks
         # huggingface.co for the model revision first, which stalls for over a
@@ -326,40 +412,93 @@ class LocalWhisper:
             self.model = WhisperModel(model_size, device=device, compute_type=compute_type)
         LOG.info("local STT ready")
 
+    async def load(self) -> None:
+        await asyncio.get_running_loop().run_in_executor(self.executor, self._load_sync)
+
     def _run(self, wav: bytes) -> str:
-        fd, path = tempfile.mkstemp(suffix=".wav")
-        os.close(fd)
-        try:
-            with open(path, "wb") as fh:
-                fh.write(wav)
-            segments, info = self.model.transcribe(
-                path,
-                language=self.language,
-                beam_size=1,
-                vad_filter=False,
-                condition_on_previous_text=False,
-            )
-            text = "".join(seg.text for seg in segments).strip()
-            LOG.info("STT %.2fs: %s", info.duration, text or "<silence>")
-            return text
-        finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        self._load_sync()
+        segments, info = self.model.transcribe(
+            whisper_input(wav),
+            language=self.language,
+            beam_size=1,
+            vad_filter=False,
+            condition_on_previous_text=False,
+        )
+        text = "".join(seg.text for seg in segments).strip()
+        LOG.info("STT %.2fs: %s", info.duration, text or "<silence>")
+        return text
 
     async def transcribe(self, wav: bytes) -> str:
-        return await asyncio.get_running_loop().run_in_executor(None, self._run, wav)
+        return await asyncio.get_running_loop().run_in_executor(self.executor, self._run, wav)
+
+
+class HTTPStatusError(RuntimeError):
+    def __init__(self, what: str, status: int, body: str) -> None:
+        super().__init__("%s HTTP %d: %s" % (what, status, body[:300]))
+        self.status = status
+
+
+def _retry_delay(resp: Any) -> float:
+    try:
+        return min(5.0, max(RETRY_DELAY_S, float(resp.headers.get("Retry-After", ""))))
+    except ValueError:
+        return RETRY_DELAY_S
+
+
+async def http_post(
+    session: ClientSession,
+    url: str,
+    what: str,
+    stream: bool = False,
+    data_fn: Optional[Callable[[], Any]] = None,
+    **kwargs: Any,
+) -> Any:
+    """POST with one retry on 429/5xx/timeouts.
+
+    Returns the parsed JSON body, or with stream=True the open 200 response
+    (the caller must release it).
+    """
+    for attempt in range(2):
+        last = attempt == 1
+        if data_fn is not None:
+            kwargs["data"] = data_fn()
+        resp = None
+        try:
+            resp = await session.post(url, timeout=HTTP_TIMEOUT, **kwargs)
+            if stream and resp.status == 200:
+                return resp
+            body = await resp.text()
+        except (asyncio.TimeoutError, ClientConnectionError) as exc:
+            if resp is not None:
+                resp.release()
+            reason = str(exc) or type(exc).__name__
+            if last:
+                raise RuntimeError("%s failed: %s" % (what, reason)) from exc
+            LOG.warning("%s failed (%s), retrying", what, reason)
+            await asyncio.sleep(RETRY_DELAY_S)
+            continue
+        resp.release()
+        if resp.status == 200:
+            return json.loads(body)
+        if resp.status in RETRY_STATUS and not last:
+            delay = _retry_delay(resp)
+            LOG.warning("%s HTTP %d, retrying in %.1f s", what, resp.status, delay)
+            await asyncio.sleep(delay)
+            continue
+        raise HTTPStatusError(what, resp.status, body)
+    raise RuntimeError("%s failed" % what)
 
 
 class Backend:
     name = "none"
+    local_stt: Optional[LocalWhisper] = None
 
     async def translate(
         self,
         wav: bytes,
         context: Sequence[Tuple[str, str]],
         on_partial: Optional[PartialFn] = None,
+        on_source: Optional[SourceFn] = None,
     ) -> Subtitle:
         raise NotImplementedError
 
@@ -384,6 +523,7 @@ class DemoBackend(Backend):
         wav: bytes,
         context: Sequence[Tuple[str, str]],
         on_partial: Optional[PartialFn] = None,
+        on_source: Optional[SourceFn] = None,
     ) -> Subtitle:
         src, dst = self.PHRASES[0]
         return Subtitle(src=src, dst=dst, src_lang="en", dst_lang="zh")
@@ -391,17 +531,22 @@ class DemoBackend(Backend):
 
 class OpenAIBackend(Backend):
     name = "openai"
+    KEY_ENV = "OPENAI_API_KEY"
+    BASE_ENV = "OPENAI_BASE_URL"
+    DEFAULT_BASE = "https://api.openai.com/v1"
+    DEFAULT_STT_MODEL = "gpt-4o-mini-transcribe"
+    MAX_TOKENS = 220
 
     def __init__(self, args: argparse.Namespace, session: ClientSession) -> None:
         self.args = args
         self.session = session
-        self.key = os.environ.get("OPENAI_API_KEY", "")
+        self.key = os.environ.get(self.KEY_ENV, "")
         if not self.key:
-            raise RuntimeError("OPENAI_API_KEY is not set")
-        self.base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        self.stt_model = args.stt_model or "gpt-4o-mini-transcribe"
+            raise RuntimeError("%s is not set" % self.KEY_ENV)
+        self.base = os.environ.get(self.BASE_ENV, self.DEFAULT_BASE).rstrip("/")
+        self.stt_model = args.stt_model or self.DEFAULT_STT_MODEL
         self.chat_model = args.chat_model
-        self.max_tokens = 220
+        self.max_tokens = self.MAX_TOKENS
         self.local_stt = None
         if getattr(args, "stt_provider", "api") == "local":
             self.local_stt = LocalWhisper(
@@ -423,22 +568,20 @@ class OpenAIBackend(Backend):
         return await self._transcribe(wav)
 
     async def _transcribe(self, wav: bytes) -> str:
-        form = FormData()
-        form.add_field("file", wav, filename="utterance.wav", content_type="audio/wav")
-        form.add_field("model", self.stt_model)
-        if self.args.src_lang and self.args.src_lang != "auto":
-            form.add_field("language", self.args.src_lang)
-        form.add_field("response_format", "json")
-        async with self.session.post(
-            self.base + "/audio/transcriptions",
-            headers=self.headers,
-            data=form,
-            timeout=60,
-        ) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError("STT HTTP %d: %s" % (resp.status, body[:200]))
-            return str(json.loads(body).get("text", "")).strip()
+        def form() -> FormData:
+            data = FormData()
+            data.add_field("file", wav, filename="utterance.wav", content_type="audio/wav")
+            data.add_field("model", self.stt_model)
+            if self.args.src_lang and self.args.src_lang != "auto":
+                data.add_field("language", self.args.src_lang)
+            data.add_field("response_format", "json")
+            return data
+
+        data = await http_post(
+            self.session, self.base + "/audio/transcriptions", "STT",
+            data_fn=form, headers=self.headers,
+        )
+        return str(data.get("text", "")).strip()
 
     def _messages(self, src: str, context: Sequence[Tuple[str, str]]) -> List[dict]:
         return [
@@ -451,10 +594,13 @@ class OpenAIBackend(Backend):
         wav: bytes,
         context: Sequence[Tuple[str, str]],
         on_partial: Optional[PartialFn] = None,
+        on_source: Optional[SourceFn] = None,
     ) -> Subtitle:
         src = await self.transcribe(wav)
         if not src:
             return Subtitle(src="", dst="")
+        if on_source:
+            await on_source(src)
         if not self.args.partials:
             return Subtitle(src=src, dst=await self._translate_full(src, context))
 
@@ -468,15 +614,12 @@ class OpenAIBackend(Backend):
             **self._extra_body(),
         }
         acc = ""
-        async with self.session.post(
-            self.base + "/chat/completions",
+        resp = await http_post(
+            self.session, self.base + "/chat/completions", "translate", stream=True,
             headers={**self.headers, "Content-Type": "application/json"},
             json=payload,
-            timeout=60,
-        ) as resp:
-            if resp.status != 200:
-                body = await resp.text()
-                raise RuntimeError("translate HTTP %d: %s" % (resp.status, body[:200]))
+        )
+        try:
             while True:
                 raw = await resp.content.readline()
                 if not raw:
@@ -495,6 +638,8 @@ class OpenAIBackend(Backend):
                     acc += delta
                     if on_partial:
                         await on_partial(src, acc)
+        finally:
+            resp.release()
         return Subtitle(src=src, dst=acc.strip())
 
     async def _translate_full(self, src: str, context: Sequence[Tuple[str, str]]) -> str:
@@ -505,16 +650,11 @@ class OpenAIBackend(Backend):
             "max_tokens": self.max_tokens,
             **self._extra_body(),
         }
-        async with self.session.post(
-            self.base + "/chat/completions",
+        data = await http_post(
+            self.session, self.base + "/chat/completions", "translate",
             headers={**self.headers, "Content-Type": "application/json"},
             json=payload,
-            timeout=60,
-        ) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError("translate HTTP %d: %s" % (resp.status, body[:200]))
-            data = json.loads(body)
+        )
         return data["choices"][0]["message"]["content"].strip()
 
 
@@ -565,16 +705,11 @@ class GeminiBackend(Backend):
             },
         }
         url = "%s/models/%s:generateContent" % (self.base, self.model)
-        async with self.session.post(
-            url,
+        data = await http_post(
+            self.session, url, "gemini",
             headers={"x-goog-api-key": self.key, "Content-Type": "application/json"},
             json=payload,
-            timeout=60,
-        ) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError("gemini HTTP %d: %s" % (resp.status, body[:300]))
-            data = json.loads(body)
+        )
 
         text = ""
         try:
@@ -602,29 +737,18 @@ class OpenRouterBackend(OpenAIBackend):
     FREE_TEXT_MODEL = "baidu/ernie-5.5-flash-preview:free"
     FREE_OMNI_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
     CHEAP_STT_MODEL = "openai/whisper-large-v3-turbo"
+    KEY_ENV = "OPENROUTER_API_KEY"
+    BASE_ENV = "OPENROUTER_BASE_URL"
+    DEFAULT_BASE = "https://openrouter.ai/api/v1"
+    DEFAULT_STT_MODEL = CHEAP_STT_MODEL
+    MAX_TOKENS = 800
 
     def __init__(self, args: argparse.Namespace, session: ClientSession) -> None:
-        self.args = args
-        self.session = session
-        self.key = os.environ.get("OPENROUTER_API_KEY", "")
-        if not self.key:
-            raise RuntimeError("OPENROUTER_API_KEY is not set")
-        self.base = os.environ.get(
-            "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
-        ).rstrip("/")
+        super().__init__(args, session)
         self.mode = args.openrouter_mode
         self.chat_model = args.model or (
             self.FREE_OMNI_MODEL if self.mode == "omni" else self.FREE_TEXT_MODEL
         )
-        self.stt_model = args.stt_model or self.CHEAP_STT_MODEL
-        # Free reasoning models may spend tokens on hidden reasoning first.
-        self.max_tokens = 800
-        self.local_stt = None
-        if getattr(args, "stt_provider", "api") == "local":
-            self.local_stt = LocalWhisper(
-                args.local_stt_model, args.local_stt_device, args.local_stt_compute,
-                args.src_lang,
-            )
 
     def _extra_body(self) -> dict:
         if self.args.reasoning_effort == "none":
@@ -648,26 +772,23 @@ class OpenRouterBackend(OpenAIBackend):
         }
         if self.args.src_lang and self.args.src_lang != "auto":
             payload["language"] = self.args.src_lang
-        async with self.session.post(
-            self.base + "/audio/transcriptions",
+        data = await http_post(
+            self.session, self.base + "/audio/transcriptions", "STT",
             headers={**self.headers, "Content-Type": "application/json"},
             json=payload,
-            timeout=90,
-        ) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError("STT HTTP %d: %s" % (resp.status, body[:200]))
-            return str(json.loads(body).get("text", "")).strip()
+        )
+        return str(data.get("text", "")).strip()
 
     async def translate(
         self,
         wav: bytes,
         context: Sequence[Tuple[str, str]],
         on_partial: Optional[PartialFn] = None,
+        on_source: Optional[SourceFn] = None,
     ) -> Subtitle:
         if self.mode == "omni":
             return await self._translate_omni(wav, context)
-        return await super().translate(wav, context, on_partial)
+        return await super().translate(wav, context, on_partial, on_source)
 
     async def _translate_omni(
         self, wav: bytes, context: Sequence[Tuple[str, str]]
@@ -700,9 +821,8 @@ class OpenRouterBackend(OpenAIBackend):
 
         try:
             data = await self._post_responses(payload)
-        except RuntimeError as exc:
-            # Older/other endpoints may reject the OpenRouter reasoning hint.
-            if "reasoning" in str(exc).lower() and "reasoning" in payload:
+        except HTTPStatusError as exc:
+            if exc.status == 400 and "reasoning" in payload:
                 payload.pop("reasoning", None)
                 data = await self._post_responses(payload)
             else:
@@ -714,16 +834,11 @@ class OpenRouterBackend(OpenAIBackend):
         return parse_translation_json(text, self.args.dst_lang)
 
     async def _post_responses(self, payload: dict) -> dict:
-        async with self.session.post(
-            self.base + "/responses",
+        return await http_post(
+            self.session, self.base + "/responses", "responses",
             headers={**self.headers, "Content-Type": "application/json"},
             json=payload,
-            timeout=120,
-        ) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError("responses HTTP %d: %s" % (resp.status, body[:300]))
-            return json.loads(body)
+        )
 
     @staticmethod
     def _response_text(data: dict) -> str:
@@ -761,15 +876,32 @@ async def demo_loop(hub: Hub, args: argparse.Namespace) -> None:
         await asyncio.sleep(args.demo_interval)
 
 
+def start_stdin_reader(loop: asyncio.AbstractEventLoop) -> "asyncio.Queue[str]":
+    lines: "asyncio.Queue[str]" = asyncio.Queue()
+
+    def reader() -> None:
+        while True:
+            line = sys.stdin.readline()
+            try:
+                loop.call_soon_threadsafe(lines.put_nowait, line)
+            except RuntimeError:
+                return
+            if not line:
+                return
+
+    threading.Thread(target=reader, name="stdin", daemon=True).start()
+    return lines
+
+
 async def text_loop(hub: Hub, args: argparse.Namespace) -> None:
     """Read lines from stdin: 'src || translation' or just the translation."""
     LOG.info("text mode: type 'source || translation', blank line = clear")
-    loop = asyncio.get_running_loop()
+    lines = start_stdin_reader(asyncio.get_running_loop())
     while True:
-        line = await loop.run_in_executor(None, sys.stdin.readline)
-        if line == "":  # EOF
-            await asyncio.sleep(0.5)
-            continue
+        line = await lines.get()
+        if line == "":
+            LOG.info("stdin closed; server keeps running")
+            return
         line = line.strip()
         if not line:
             await hub.clear()
@@ -784,29 +916,35 @@ async def text_loop(hub: Hub, args: argparse.Namespace) -> None:
                            hub.alloc_id(), final=True)
 
 
-async def audio_loop(hub: Hub, backend: Backend, mic: Microphone, args: argparse.Namespace) -> None:
-    loop = asyncio.get_running_loop()
+Utterance = Tuple[bytes, float]
+
+
+def enqueue_utterance(utterances: "asyncio.Queue[Utterance]", item: Utterance) -> None:
+    if utterances.full():
+        try:
+            utterances.get_nowait()
+            LOG.warning("translation backlog full, dropping the oldest utterance")
+        except asyncio.QueueEmpty:
+            pass
+    utterances.put_nowait(item)
+
+
+async def audio_loop(
+    mic: Microphone, utterances: "asyncio.Queue[Utterance]", args: argparse.Namespace
+) -> None:
+    """Producer: segment microphone audio into utterances; never waits on the network."""
     rate = args.sample_rate
     chunk_ms = 1000.0 * mic.blocksize / rate
+    overlap_bytes = int(rate * OVERLAP_MS / 1000) * 2
     preroll: Deque[bytes] = deque()
     preroll_ms = 0.0
     speech = bytearray()
     speaking = False
     silence_ms = 0.0
     speech_ms = 0.0
-    context: List[Tuple[str, str]] = []
-
-    async def emit_partial(ident: int, src: str, text: str) -> None:
-        if text.strip():
-            await hub.subtitle(
-                Subtitle(src=src, dst=text.strip(),
-                         src_lang="" if args.src_lang == "auto" else args.src_lang),
-                ident, final=False)
 
     while True:
-        chunk = await loop.run_in_executor(None, mic.get)
-        if chunk is None:
-            continue
+        chunk = await mic.get()
         level = rms16(chunk)
 
         if not speaking:
@@ -834,21 +972,40 @@ async def audio_loop(hub: Hub, backend: Backend, mic: Microphone, args: argparse
         if not (too_long or ended):
             continue
 
-        # Trim the trailing silence, keep a little tail.
-        trim = int(rate * max(0.0, silence_ms - 150) / 1000.0) * 2
-        pcm = bytes(speech[: max(0, len(speech) - trim)] if trim else speech)
-        speaking = False
-        speech = bytearray()
-        speech_ms = silence_ms = 0.0
+        if ended:
+            # Trim the trailing silence, keep a little tail.
+            trim = int(rate * max(0.0, silence_ms - 150) / 1000.0) * 2
+            pcm = bytes(speech[: max(0, len(speech) - trim)] if trim else speech)
+            speaking = False
+            speech = bytearray()
+            speech_ms = 0.0
+        else:
+            pcm = bytes(speech)
+            speech = bytearray(speech[-overlap_bytes:]) if overlap_bytes else bytearray()
+            speech_ms = len(speech) * 1000.0 / (2 * rate)
+        silence_ms = 0.0
 
         if len(pcm) < rate * 2 * args.min_speech_ms // 1000:
             continue
+        enqueue_utterance(utterances, (pcm, len(pcm) * 1000.0 / (2 * rate)))
 
+
+async def translate_worker(
+    hub: Hub, backend: Backend, utterances: "asyncio.Queue[Utterance]", args: argparse.Namespace
+) -> None:
+    """Consumer: translate utterances in order, keeping conversation context."""
+    context: List[Tuple[str, str]] = []
+    src_lang = "" if args.src_lang == "auto" else args.src_lang
+
+    while True:
+        pcm, duration = await utterances.get()
         ident = hub.alloc_id()
         started = time.monotonic()
-        duration = speech_ms
         last_partial = ""
         last_partial_at = 0.0
+
+        async def on_source(src: str, _id: int = ident) -> None:
+            await hub.subtitle(Subtitle(src=src, dst="", src_lang=src_lang), _id, final=False)
 
         async def on_partial(src: str, text: str, _id: int = ident) -> None:
             nonlocal last_partial, last_partial_at
@@ -860,10 +1017,12 @@ async def audio_loop(hub: Hub, backend: Backend, mic: Microphone, args: argparse
                 return
             last_partial = text
             last_partial_at = now
-            await emit_partial(_id, src, text)
+            await hub.subtitle(Subtitle(src=src, dst=text, src_lang=src_lang), _id, final=False)
 
         try:
-            sub = await backend.translate(wav_bytes(pcm, rate), context, on_partial)
+            sub = await backend.translate(
+                wav_bytes(pcm, args.sample_rate), context, on_partial, on_source
+            )
         except Exception as exc:  # noqa: BLE001
             LOG.warning("backend failed: %s", exc)
             await hub.error(str(exc))
@@ -919,8 +1078,47 @@ setInterval(tick, 1500); tick();
 </script>"""
 
 
+class PathOnlyAccessLogger(AbstractAccessLogger):
+    """Access log without the query string, so ?token= never reaches the logs."""
+
+    def log(self, request: web.BaseRequest, response: web.StreamResponse, time: float) -> None:
+        self.logger.info('%s "%s %s" %s %.3fs', request.remote, request.method,
+                         request.path, response.status, time)
+
+
+def as_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def make_app(hub: Hub, args: argparse.Namespace) -> web.Application:
     app = web.Application()
+
+    def token_ok(request: web.Request) -> bool:
+        if not args.token:
+            return True
+        given = request.query.get("token", "")
+        return hmac.compare_digest(given.encode("utf-8"), args.token.encode("utf-8"))
+
+    async def handle_message(ws: web.WebSocketResponse, data: dict) -> None:
+        kind = data.get("t")
+        if kind == "hello":
+            LOG.info(
+                "hello id=%s fw=%s model=%s",
+                data.get("id"), data.get("fw"), data.get("model"),
+            )
+            await ws.send_str(
+                ndjson({"v": 1, "t": "hello_ack", "seq": as_int(data.get("seq", 0))})
+            )
+        elif kind == "ping":
+            await ws.send_str(ndjson({"v": 1, "t": "pong", "ts": data.get("ts", 0)}))
+        elif kind == "status":
+            LOG.info(
+                "status battery=%s rssi=%s fw=%s",
+                data.get("battery"), data.get("rssi"), data.get("fw"),
+            )
 
     async def index(_request: web.Request) -> web.Response:
         return web.Response(text=PAGE, content_type="text/html")
@@ -942,12 +1140,12 @@ def make_app(hub: Hub, args: argparse.Namespace) -> web.Application:
         return web.json_response({"ok": True})
 
     async def websocket(request: web.Request) -> web.WebSocketResponse:
-        if args.token and request.query.get("token") != args.token:
+        if not token_ok(request):
             return web.Response(status=401, text="bad token")
 
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
         await ws.prepare(request)
-        hub.clients.add(ws)
+        hub.clients[ws] = request
         peer = request.remote
         LOG.info("glasses connected from %s (%d total)", peer, len(hub.clients))
 
@@ -957,31 +1155,22 @@ def make_app(hub: Hub, args: argparse.Namespace) -> web.Application:
                     hub.rx += 1
                     try:
                         data = json.loads(msg.data)
-                    except json.JSONDecodeError:
+                    except ValueError:
                         LOG.warning("bad json from glasses: %r", msg.data[:120])
                         continue
-                    kind = data.get("t")
-                    if kind == "hello":
-                        LOG.info(
-                            "hello id=%s fw=%s model=%s",
-                            data.get("id"), data.get("fw"), data.get("model"),
-                        )
-                        await ws.send_str(
-                            ndjson({"v": 1, "t": "hello_ack", "seq": int(data.get("seq", 0))})
-                        )
-                    elif kind == "ping":
-                        await ws.send_str(ndjson({"v": 1, "t": "pong", "ts": data.get("ts", 0)}))
-                    elif kind == "status":
-                        LOG.info(
-                            "status battery=%s rssi=%s fw=%s",
-                            data.get("battery"), data.get("rssi"), data.get("fw"),
-                        )
+                    if not isinstance(data, dict):
+                        LOG.warning("ignoring non-object message: %r", msg.data[:120])
+                        continue
+                    try:
+                        await handle_message(ws, data)
+                    except Exception as exc:  # noqa: BLE001
+                        LOG.warning("cannot handle message %r: %s", msg.data[:120], exc)
                 elif msg.type == WSMsgType.BINARY:
                     LOG.debug("binary uplink %d bytes (ignored)", len(msg.data))
                 elif msg.type == WSMsgType.ERROR:
                     LOG.warning("ws error: %s", ws.exception())
         finally:
-            hub.clients.discard(ws)
+            hub.clients.pop(ws, None)
             LOG.info("glasses disconnected (%s)", peer)
         return ws
 
@@ -1038,6 +1227,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--silence-ms", type=int, default=650, help="pause that ends a phrase")
     p.add_argument("--min-speech-ms", type=int, default=350)
     p.add_argument("--max-utterance-ms", type=int, default=12000)
+    p.add_argument("--mic-timeout", type=float, default=5.0,
+                   help="reopen the microphone after this many seconds without audio")
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args(argv)
 
@@ -1057,9 +1248,11 @@ async def amain(args: argparse.Namespace) -> None:
     hub = Hub()
     hub.backend_name = args.provider
 
+    loop = asyncio.get_running_loop()
     async with ClientSession() as session:
         backend: Optional[Backend] = None
         mic: Optional[Microphone] = None
+        audio_task: Optional[asyncio.Task] = None
         tasks: List[asyncio.Task] = []
 
         if args.provider == "demo":
@@ -1073,12 +1266,15 @@ async def amain(args: argparse.Namespace) -> None:
                 backend = GeminiBackend(args, session)
             else:
                 backend = OpenRouterBackend(args, session)
-            async def ensure_mic(first: bool = False) -> None:
-                nonlocal mic
+            utterances: "asyncio.Queue[Utterance]" = asyncio.Queue(maxsize=UTTERANCE_BACKLOG)
+            tasks.append(asyncio.create_task(translate_worker(hub, backend, utterances, args)))
+
+            def ensure_mic(first: bool = False) -> None:
+                nonlocal mic, audio_task
                 if mic is not None:
                     return
                 try:
-                    m = Microphone(args.sample_rate, args.device)
+                    m = Microphone(args.sample_rate, args.device, loop)
                     m.start()
                 except Exception as exc:  # noqa: BLE001
                     # A missing/renumbered microphone must not take the whole
@@ -1089,17 +1285,37 @@ async def amain(args: argparse.Namespace) -> None:
                         LOG.debug("microphone still unavailable: %s", exc)
                     return
                 mic = m
-                LOG.info("microphone open: %d Hz, block %d frames, device %s",
-                         args.sample_rate, int(args.sample_rate * 0.03), args.device)
-                tasks.append(asyncio.create_task(audio_loop(hub, backend, mic, args)))
+                audio_task = asyncio.create_task(audio_loop(m, utterances, args))
 
-            await ensure_mic(first=True)
+            async def close_mic() -> None:
+                nonlocal mic, audio_task
+                if audio_task is not None:
+                    audio_task.cancel()
+                    await asyncio.gather(audio_task, return_exceptions=True)
+                    audio_task = None
+                if mic is not None:
+                    sd = mic._sd
+                    mic.stop()
+                    mic = None
+                    try:
+                        sd._terminate()
+                        sd._initialize()
+                    except Exception as exc:  # noqa: BLE001
+                        LOG.debug("PortAudio reinit failed: %s", exc)
+
+            ensure_mic(first=True)
 
             async def mic_watchdog() -> None:
-                """Pick the microphone up when it appears (e.g. BT headset reconnects)."""
+                """Reopen the microphone when it stalls, vanishes or reappears."""
                 while True:
-                    await asyncio.sleep(5)
-                    await ensure_mic()
+                    await asyncio.sleep(MIC_CHECK_S)
+                    if mic is not None and (
+                        mic.stalled(args.mic_timeout)
+                        or (audio_task is not None and audio_task.done())
+                    ):
+                        LOG.warning("microphone stopped delivering audio; reopening")
+                        await close_mic()
+                    ensure_mic()
 
             tasks.append(asyncio.create_task(mic_watchdog()))
 
@@ -1107,10 +1323,22 @@ async def amain(args: argparse.Namespace) -> None:
         # immediately.  We deliberately do NOT send a CLOSE frame: the ESP32
         # client stops after a clean close (enable_close_reconnect=false) and
         # would never come back; dropping TCP lets its auto-reconnect work.
-        runner = web.AppRunner(make_app(hub, args), access_log=LOG, shutdown_timeout=1.0)
+        runner = web.AppRunner(make_app(hub, args), access_log=LOG,
+                               access_log_class=PathOnlyAccessLogger, shutdown_timeout=1.0)
         await runner.setup()
         site = web.TCPSite(runner, args.host, args.port)
         await site.start()
+
+        if backend is not None and backend.local_stt is not None:
+            local_stt = backend.local_stt
+
+            async def preload() -> None:
+                try:
+                    await local_stt.load()
+                except Exception as exc:  # noqa: BLE001
+                    LOG.error("local STT failed to load: %s", exc)
+
+            tasks.append(asyncio.create_task(preload()))
 
         ip = lan_ip()
         print()
@@ -1135,7 +1363,6 @@ async def amain(args: argparse.Namespace) -> None:
         def _stop(*_a) -> None:  # noqa: ANN001
             stop.set()
 
-        loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
                 loop.add_signal_handler(sig, _stop)
@@ -1145,6 +1372,8 @@ async def amain(args: argparse.Namespace) -> None:
         try:
             await stop.wait()
         finally:
+            if audio_task is not None:
+                tasks.append(audio_task)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -1156,12 +1385,12 @@ async def amain(args: argparse.Namespace) -> None:
             await runner.cleanup()
 
 
-def load_dotenv(paths: Sequence[str] = ("tools/.env", ".env")) -> None:
-    """Load KEY=VALUE lines from .env files; real environment variables win.
-
-    Keeps API keys out of the shell history and out of the code, and makes
-    tools/.env.example actually meaningful (nothing read it before).
+def load_dotenv(paths: Optional[Sequence[Path]] = None) -> None:
+    """Load KEY=VALUE lines from tools/.env (then the repo-root .env); real
+    environment variables win.  Paths are relative to this file, not the CWD.
     """
+    if paths is None:
+        paths = (HERE / ".env", HERE.parent / ".env")
     for path in paths:
         try:
             with open(path, "r", encoding="utf-8") as fh:

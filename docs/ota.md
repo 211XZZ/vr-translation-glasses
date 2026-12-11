@@ -50,10 +50,11 @@ ls /dev/cu.*
 ### 情况 A：眼镜还没配网（开机进 `Verta-XXXX` 热点）
 
 1. 电脑连上热点 `Verta-XXXX`，密码 `vertaglass`
-2. 推送：
+2. 推送（需要眼镜设置页上显示的 6 位 PIN，用 `--pin` 传入或设环境变量 `VTG_PIN`）：
 
 ```bash
 cd "/Users/apple/Desktop/VR Translation Glasses"
+export VTG_PIN=123456
 python3 tools/ota_push.py 192.168.4.1
 ```
 
@@ -62,7 +63,7 @@ python3 tools/ota_push.py 192.168.4.1
 先看眼镜 OLED 状态页（短按按键切换），或看路由器后台，拿到它的 IP，然后：
 
 ```bash
-python3 tools/ota_push.py 192.168.88.42
+python3 tools/ota_push.py 192.168.88.42 --pin 123456
 ```
 
 ### 指定其它固件文件
@@ -71,16 +72,26 @@ python3 tools/ota_push.py 192.168.88.42
 python3 tools/ota_push.py 192.168.4.1 -f firmware/build/verta_glasses.bin
 ```
 
+推送前脚本会校验镜像：首字节 `0xE9`、芯片 ID 为 ESP32-S3、app 描述符魔数 `0xABCD5432`，
+不对就直接退出；并打印工程名、版本和 sha256。所有请求带 `X-VTG-Pin` 头，上传请求另带
+`X-SHA256`（小写 hex）。上传后（包括设备重启导致连接中断）脚本会轮询 `/version` 约 60 秒，
+确认新版本（或刚写入的分区）在运行才算成功；仍停在旧分区则提示“很可能已回滚”。
+
 正常输出：
 
 ```
 image : firmware/build/verta_glasses.bin (1.05 MB)
+app   : verta_glasses 1.2.0
+sha256: 3f2a...c9e1
 device: running=ota_0 next=ota_1
 uploading to http://192.168.4.1/ota
    100.0%  1.05 MB / 1.05 MB  412 KB/s
   HTTP 200: {"ok":true,"reboot":true}
+waiting for the device to come back (up to 60 s) ...
+device: running=ota_1 next=ota_0
+OK: device booted from ota_1 (the slot just written); /version does not report an app version
 
-Done. The glasses reboot in about a second.
+Done. Old firmware stays in the other slot.
 ```
 
 ---

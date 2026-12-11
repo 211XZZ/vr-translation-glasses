@@ -57,6 +57,7 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    ts.load_dotenv()
     p = argparse.ArgumentParser(
         description="Run one WAV through the translation pipeline (no mic, no glasses)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -80,7 +81,6 @@ def main() -> int:
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
 
-    ts.load_dotenv()
     if args.stt_provider == "auto":
         args.stt_provider = "local" if args.backend == "openrouter" else "api"
 

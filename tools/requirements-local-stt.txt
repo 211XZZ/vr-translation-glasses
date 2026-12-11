@@ -1,8 +1,10 @@
 # Optional: fully local speech recognition (no API quota, no audio upload).
+# Python 3.9+.
 #
 #   python3 -m pip install -r tools/requirements-local-stt.txt
 #
 # First run downloads a model from Hugging Face (~145 MB for "base").
 # In mainland China set the mirror before running:
 #   export HF_ENDPOINT=https://hf-mirror.com
-faster-whisper>=1.0
+faster-whisper>=1.0,<2
+numpy>=1.21,<3

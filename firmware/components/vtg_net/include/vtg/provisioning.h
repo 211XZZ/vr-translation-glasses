@@ -23,16 +23,23 @@ esp_err_t settings_register_http(httpd_handle_t server, ConfigStore& store);
 
 enum class ApRequest : uint8_t { None, Start, Stop };
 
-// Fallback setup AP on the already-running Wi-Fi driver: the station keeps
-// retrying while the AP is up, so a wrong password or a router reboot no
-// longer strands the device.  Register the settings page first, otherwise the
+// Fallback setup AP on the already-running Wi-Fi driver: the app retries the
+// station periodically while the AP is up, so a wrong password or a router
+// reboot no longer strands the device.  Register the settings page first, otherwise the
 // AP has nothing serving :80.
 esp_err_t provisioning_fallback_start(ConfigStore& store, const std::string& ap_prefix);
 void provisioning_fallback_stop();
 bool provisioning_fallback_active();
+// Number of phones joined to the fallback AP (0 when it is down).
+int provisioning_ap_clients();
 
-// GET /ap and /ap/off only raise a request; the app task owns the Wi-Fi state
-// and acts on it on the next loop iteration.
+// SoftAP SSID ("<prefix>-XXXX") and per-device WPA2 password ("vtg-xxxxxx",
+// from the MAC); both are shown on the setup screen.
+std::string provisioning_ap_ssid(const std::string& prefix, const std::string& device_id);
+std::string provisioning_ap_password(const std::string& device_id);
+
+// POST /ap and /ap/off only raise a request; the app task owns the Wi-Fi state
+// and acts on it on the next loop iteration.  LAN callers send form field pin.
 void provisioning_request_ap(bool on);
 ApRequest provisioning_take_ap_request();
 

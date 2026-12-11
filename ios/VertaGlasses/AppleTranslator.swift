@@ -35,6 +35,7 @@ final class AppleTranslator {
     private var queue: [Job] = []
     private var activeDirection: String?
     private var runnerHeartbeat = Date.distantPast
+    private var waiter: CheckedContinuation<Void, Never>?
 
     /// Called when queued work needs a different language pair.
     var onDirectionNeeded: ((String) -> Void)?
@@ -55,6 +56,7 @@ final class AppleTranslator {
         let alive = activeDirection != nil && Date().timeIntervalSince(runnerHeartbeat) < 2
         let active = alive ? activeDirection : nil
         lock.unlock()
+        wake()
 
         let direction = "\(from)>\(to)"
         if active != direction {
@@ -65,7 +67,7 @@ final class AppleTranslator {
         // job may already be in flight (prepareTranslation can block for a
         // long time when the language pack is missing), so completion is
         // guarded by a flag rather than by queue membership.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
             guard let self else { return }
             self.lock.lock()
             if let index = self.queue.firstIndex(where: { $0.id == job.id }) {
@@ -75,7 +77,6 @@ final class AppleTranslator {
             job.completed = true
             self.lock.unlock()
             if shouldEmit {
-                UserDefaults.standard.set("timeout", forKey: "dbg_apple_error")
                 DispatchQueue.main.async { job.done(job.text) }
             }
         }
@@ -89,6 +90,38 @@ final class AppleTranslator {
         lock.unlock()
         guard shouldEmit else { return }
         DispatchQueue.main.async { job.done(text) }
+    }
+
+    private func wake() {
+        lock.lock()
+        let pending = waiter
+        waiter = nil
+        lock.unlock()
+        pending?.resume()
+    }
+
+    /// Sleep until a job is queued, the task is cancelled, or 1 s passes
+    /// (the periodic wake keeps the heartbeat fresh).
+    private func waitForWork() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if !queue.isEmpty || Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                let previous = waiter
+                waiter = continuation
+                lock.unlock()
+                previous?.resume()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [weak self] in
+                    self?.wake()
+                }
+            }
+        } onCancel: {
+            wake()
+        }
     }
 
     /// Runs inside `translationTask`; loops until the task is cancelled.
@@ -126,7 +159,7 @@ final class AppleTranslator {
                 onDirectionNeeded?("\(other.from)>\(other.to)")
                 return
             }
-            try? await Task.sleep(nanoseconds: 30_000_000)
+            await waitForWork()
         }
     }
 
@@ -134,9 +167,14 @@ final class AppleTranslator {
         do {
             // prepareTranslation downloads/loads the pair; doing it per job
             // blew the 6 s budget and every sentence fell back to source text.
-            if preparedDirection != direction {
+            lock.lock()
+            let needsPrepare = preparedDirection != direction
+            lock.unlock()
+            if needsPrepare {
                 try await session.prepareTranslation()
+                lock.lock()
                 preparedDirection = direction
+                lock.unlock()
             }
             let response = try await session.translate(job.text)
             let clean = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -144,11 +182,8 @@ final class AppleTranslator {
                 throw NSError(domain: "apple-translate", code: 2,
                               userInfo: [NSLocalizedDescriptionKey: "empty translation"])
             }
-            UserDefaults.standard.removeObject(forKey: "dbg_apple_error")
-            UserDefaults.standard.set("apple \(direction)", forKey: "dbg_model")
             finish(job, text: clean)
         } catch {
-            UserDefaults.standard.set(error.localizedDescription, forKey: "dbg_apple_error")
             // The on-device engine occasionally drops its session.  Rebuild it
             // once and try again before falling back to the source text.
             if !job.retried {

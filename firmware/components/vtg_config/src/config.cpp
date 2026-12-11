@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "esp_mac.h"
+#include "esp_random.h"
 #include "sdkconfig.h"
 
 namespace vtg {
@@ -39,14 +40,30 @@ std::string make_device_id() {
     return std::string(buf);
 }
 
+std::string load_or_create_pin(nvs_handle_t h) {
+    std::string pin = read_str(h, "pin", "");
+    if (pin.size() == 6) return pin;
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "%06u", static_cast<unsigned>(esp_random() % 1000000u));
+    if (nvs_set_str(h, "pin", buf) == ESP_OK) nvs_commit(h);
+    return buf;
+}
+
 }  // namespace
 
 esp_err_t ConfigStore::init() {
     device_id_ = make_device_id();
     esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle_);
     ready_ = (err == ESP_OK);
+    if (ready_) pin_ = load_or_create_pin(handle_);
     return err;
 }
+
+bool ConfigStore::wifi_valid(const std::string& ssid, const std::string& pass) {
+    return ssid.size() <= kMaxSsidLen && pass.size() <= kMaxPassLen;
+}
+
+bool ConfigStore::uri_valid(const std::string& uri) { return uri.size() <= kMaxUriLen; }
 
 DeviceConfig ConfigStore::load() const {
     DeviceConfig cfg;
@@ -79,6 +96,10 @@ DeviceConfig ConfigStore::load() const {
 
 esp_err_t ConfigStore::save(const DeviceConfig& cfg) {
     if (!ready_) return ESP_ERR_INVALID_STATE;
+    if (!wifi_valid(cfg.wifi_ssid, cfg.wifi_pass) || !wifi_valid(cfg.wifi2_ssid, cfg.wifi2_pass) ||
+        !uri_valid(cfg.ws_uri)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     esp_err_t err = nvs_set_str(handle_, "wifi_ssid", cfg.wifi_ssid.c_str());
     if (err == ESP_OK) err = nvs_set_str(handle_, "wifi_pass", cfg.wifi_pass.c_str());
     if (err == ESP_OK) err = nvs_set_str(handle_, "wifi2_ssid", cfg.wifi2_ssid.c_str());
@@ -97,11 +118,13 @@ esp_err_t ConfigStore::erase() {
     if (!ready_) return ESP_ERR_INVALID_STATE;
     esp_err_t err = nvs_erase_all(handle_);
     if (err == ESP_OK) err = nvs_commit(handle_);
+    pin_ = load_or_create_pin(handle_);
     return err;
 }
 
 esp_err_t ConfigStore::set_wifi(const std::string& ssid, const std::string& pass) {
     if (!ready_) return ESP_ERR_INVALID_STATE;
+    if (!wifi_valid(ssid, pass)) return ESP_ERR_INVALID_SIZE;
     esp_err_t err = nvs_set_str(handle_, "wifi_ssid", ssid.c_str());
     if (err == ESP_OK) err = nvs_set_str(handle_, "wifi_pass", pass.c_str());
     if (err == ESP_OK) err = nvs_commit(handle_);
@@ -110,6 +133,7 @@ esp_err_t ConfigStore::set_wifi(const std::string& ssid, const std::string& pass
 
 esp_err_t ConfigStore::set_wifi2(const std::string& ssid, const std::string& pass) {
     if (!ready_) return ESP_ERR_INVALID_STATE;
+    if (!wifi_valid(ssid, pass)) return ESP_ERR_INVALID_SIZE;
     esp_err_t err = nvs_set_str(handle_, "wifi2_ssid", ssid.c_str());
     if (err == ESP_OK) err = nvs_set_str(handle_, "wifi2_pass", pass.c_str());
     if (err == ESP_OK) err = nvs_commit(handle_);
@@ -118,6 +142,7 @@ esp_err_t ConfigStore::set_wifi2(const std::string& ssid, const std::string& pas
 
 esp_err_t ConfigStore::set_ws_uri(const std::string& uri) {
     if (!ready_) return ESP_ERR_INVALID_STATE;
+    if (!uri_valid(uri)) return ESP_ERR_INVALID_SIZE;
     esp_err_t err = nvs_set_str(handle_, "ws_uri", uri.c_str());
     if (err == ESP_OK) err = nvs_commit(handle_);
     return err;

@@ -5,10 +5,12 @@
 // Works both in provisioning AP mode (http://192.168.4.1/ota) and after the
 // glasses joined Wi-Fi (http://<device-ip>/ota).
 //
-// This is a LAN-only convenience endpoint: it is not authenticated, so do not
-// expose port 80 to the internet.
+// Required header X-SHA256 (hex SHA-256 of the whole image).  Requests from
+// the STA/LAN side must also send X-VTG-Pin (the PIN shown on the setup
+// screen); softAP clients are trusted.
 
 #include <cstdint>
+#include <string>
 
 #include "esp_err.h"
 #include "esp_http_server.h"
@@ -30,5 +32,12 @@ void ota_boot_confirm();
 
 // Human-readable running partition, e.g. "ota_0".
 const char* ota_running_partition();
+
+// Local HTTP authentication shared by all handlers on port 80.
+void http_auth_set_pin(const std::string& pin);
+// Constant-time compare against the device PIN; false when no PIN is set.
+bool http_pin_matches(const char* given);
+// True when the request arrived on the softAP interface from a softAP client.
+bool http_req_from_softap(httpd_req_t* req);
 
 }  // namespace vtg

@@ -29,13 +29,80 @@ Notes for the app:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
+import re
 import socket
+import subprocess
 import sys
 import time
+from typing import List, Optional, Tuple
 
 PORT = 4210
 BROADCAST = "255.255.255.255"
+
+
+def _local_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+def _line_broadcast(line: str) -> Optional[Tuple[str, str]]:
+    """(ip, broadcast) for one ifconfig / `ip addr` line, or None."""
+    inet = re.search(r"\binet (?:addr:)?(\d+\.\d+\.\d+\.\d+)(?:/(\d+))?", line)
+    if not inet or "-->" in line or "peer" in line:
+        return None
+    ip = inet.group(1)
+    brd = re.search(r"\b(?:broadcast|brd|Bcast:)\s*(\d+\.\d+\.\d+\.\d+)", line)
+    if brd:
+        return ip, brd.group(1)
+    mask = re.search(r"\bnetmask (0x[0-9a-fA-F]{8}|\d+\.\d+\.\d+\.\d+)", line)
+    try:
+        if mask:
+            m = mask.group(1)
+            m = str(ipaddress.IPv4Address(int(m, 16))) if m.startswith("0x") else m
+        elif inet.group(2):
+            m = inet.group(2)
+        else:
+            return None
+        net = ipaddress.IPv4Network("%s/%s" % (ip, m), strict=False)
+    except ValueError:
+        return None
+    if net.prefixlen >= 31:
+        return None
+    return ip, str(net.broadcast_address)
+
+
+def subnet_broadcast() -> str:
+    """Broadcast address of the LAN interface (default-route one preferred)."""
+    try:
+        default_ip = _local_ip()
+    except OSError:
+        default_ip = ""
+    candidates: List[Tuple[str, str]] = []
+    for cmd in (["ifconfig"], ["ip", "-4", "addr"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=2).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in out.splitlines():
+            found = _line_broadcast(line)
+            if found:
+                candidates.append(found)
+        if candidates:
+            break
+    for ip, brd in candidates:
+        if ip == default_ip:
+            return brd
+    for ip, brd in candidates:
+        addr = ipaddress.IPv4Address(ip)
+        if addr.is_private and not addr.is_loopback and not addr.is_link_local:
+            return brd
+    return BROADCAST
 
 
 def _socket(timeout: float = 0.5) -> socket.socket:
@@ -53,7 +120,9 @@ def _msg(kind: str, **kw) -> bytes:
 def discover(timeout: float = 3.0) -> dict:
     """Broadcast hello and collect the devices that answer."""
     s = _socket()
-    s.sendto(_msg("hello", id="phone-sim", fw="sim", model="phone-sim"), (BROADCAST, PORT))
+    target = subnet_broadcast()
+    print("broadcasting hello to %s:%d" % (target, PORT))
+    s.sendto(_msg("hello", id="phone-sim", fw="sim", model="phone-sim"), (target, PORT))
     found: dict = {}
     end = time.time() + timeout
     while time.time() < end:

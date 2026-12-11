@@ -1,5 +1,7 @@
 #include "wifi.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include "esp_event.h"
@@ -11,6 +13,8 @@ namespace vtg {
 namespace {
 constexpr const char* kTag = "wifi";
 constexpr int kConnectedBit = BIT0;
+constexpr uint32_t kBackoffMinMs = 1000;
+constexpr uint32_t kBackoffMaxMs = 60000;
 // Checked by the event handler before each retry; see wifi_pause_reconnect().
 volatile bool g_reconnect_paused = false;
 }  // namespace
@@ -40,6 +44,16 @@ esp_err_t WifiManager::init() {
     if (err != ESP_OK) return err;
     err = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                               &WifiManager::event_handler, this, nullptr);
+    if (err != ESP_OK) return err;
+
+    const esp_timer_create_args_t targs = {
+        .callback = &WifiManager::retry_timer_cb,
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "wifi_retry",
+        .skip_unhandled_events = true,
+    };
+    err = esp_timer_create(&targs, &retry_timer_);
     if (err != ESP_OK) return err;
 
     started_ = true;
@@ -98,6 +112,27 @@ void WifiManager::start_attempt() {
     esp_wifi_connect();
 }
 
+void WifiManager::retry_timer_cb(void* arg) {
+    auto* self = static_cast<WifiManager*>(arg);
+    if (g_reconnect_paused || self->connected_.load()) return;
+    self->start_attempt();
+}
+
+void WifiManager::retry() {
+    if (!started_ || connected_.load() || nets_[0].ssid.empty()) return;
+    esp_timer_stop(retry_timer_);
+    ESP_LOGI(kTag, "manual retry ssid=%s", nets_[current_].ssid.c_str());
+    start_attempt();
+}
+
+bool WifiManager::same_subnet(uint32_t ipv4) const {
+    if (!netif_ || ipv4 == 0) return false;
+    esp_netif_ip_info_t info = {};
+    if (esp_netif_get_ip_info(static_cast<esp_netif_t*>(netif_), &info) != ESP_OK) return false;
+    if (info.ip.addr == 0 || info.netmask.addr == 0) return false;
+    return ((ipv4 ^ info.ip.addr) & info.netmask.addr) == 0;
+}
+
 void WifiManager::event_handler(void* arg, esp_event_base_t base, int32_t id, void* data) {
     auto* self = static_cast<WifiManager*>(arg);
     if (!self) return;
@@ -121,17 +156,21 @@ void WifiManager::event_handler(void* arg, esp_event_base_t base, int32_t id, vo
             self->failures_ = 0;
             self->current_ = self->current_ == 0 ? 1 : 0;
             ESP_LOGW(kTag, "switching to ssid=%s", self->nets_[self->current_].ssid.c_str());
-            self->start_attempt();
-            return;
         }
-        ESP_LOGW(kTag, "disconnected, retrying ssid=%s", self->active_ssid_.c_str());
-        esp_wifi_connect();
+        const uint32_t delay_ms = self->backoff_ms_;
+        self->backoff_ms_ = std::min(delay_ms * 2, kBackoffMaxMs);
+        ESP_LOGW(kTag, "disconnected, retrying ssid=%s in %u ms",
+                 self->nets_[self->current_].ssid.c_str(), static_cast<unsigned>(delay_ms));
+        esp_timer_stop(self->retry_timer_);
+        esp_timer_start_once(self->retry_timer_, static_cast<uint64_t>(delay_ms) * 1000);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const auto* ev = static_cast<const ip_event_got_ip_t*>(data);
         ESP_LOGI(kTag, "got ip " IPSTR " (ssid=%s)", IP2STR(&ev->ip_info.ip),
                  self->active_ssid_.c_str());
         self->connected_ = true;
         self->failures_ = 0;
+        self->backoff_ms_ = kBackoffMinMs;
+        esp_timer_stop(self->retry_timer_);
         if (self->events_) xEventGroupSetBits(self->events_, kConnectedBit);
     }
 }

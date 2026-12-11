@@ -9,6 +9,11 @@
 
 namespace vtg {
 
+// Limits of wifi_config_t (ssid[32], password[64]) and of the NVS read buffer.
+constexpr size_t kMaxSsidLen = 32;
+constexpr size_t kMaxPassLen = 64;
+constexpr size_t kMaxUriLen = 191;
+
 struct DeviceConfig {
     std::string wifi_ssid;
     std::string wifi_pass;
@@ -35,7 +40,13 @@ public:
     // Stable 12-hex-character ID derived from the WiFi STA MAC.
     const std::string& device_id() const { return device_id_; }
 
-    // Provisioning helpers (single key writes).
+    // 6-digit PIN for LAN-side HTTP requests, generated on first boot.
+    const std::string& pin() const { return pin_; }
+
+    // Provisioning helpers (single key writes).  Over-long values are
+    // rejected with ESP_ERR_INVALID_SIZE.
+    static bool wifi_valid(const std::string& ssid, const std::string& pass);
+    static bool uri_valid(const std::string& uri);
     esp_err_t set_wifi(const std::string& ssid, const std::string& pass);
     esp_err_t set_wifi2(const std::string& ssid, const std::string& pass);
     esp_err_t set_ws_uri(const std::string& uri);
@@ -44,6 +55,7 @@ private:
     nvs_handle_t handle_ = 0;
     bool ready_ = false;
     std::string device_id_;
+    std::string pin_;
 };
 
 }  // namespace vtg

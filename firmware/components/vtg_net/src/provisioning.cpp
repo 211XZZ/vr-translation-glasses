@@ -1,6 +1,7 @@
 #include "vtg/provisioning.h"
 
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -16,16 +17,18 @@
 
 #include "wifi.h"
 #include "vtg/ota.h"
+#include "vtg/version.h"
 
 namespace vtg {
 namespace {
 
 constexpr const char* kTag = "prov";
+constexpr int kMaxRecvTimeouts = 3;
 httpd_handle_t g_server = nullptr;
 ConfigStore* g_store = nullptr;
 
 // Fallback SoftAP state (only touched by the app task) and the request flag
-// raised by GET /ap, /ap/off (httpd task).
+// raised by POST /ap, /ap/off (httpd task).
 bool g_ap_active = false;
 esp_netif_t* g_ap_netif = nullptr;
 std::atomic<int> g_ap_request{0};  // 0 = none, 1 = start, 2 = stop
@@ -51,15 +54,15 @@ small{color:#6b7280;display:block;margin-top:18px;line-height:1.5}
 <p>Connect the glasses to your phone hotspot or Wi-Fi, then point them at the translation server.</p>
 <form method="POST" action="/save">
 <label>Wi-Fi name (SSID)</label>
-<input name="ssid" autocomplete="off" required>
+<input name="ssid" autocomplete="off" maxlength="32" required>
 <label>Wi-Fi password</label>
-<input name="pass" type="password" autocomplete="off">
+<input name="pass" type="password" autocomplete="off" maxlength="64">
 <label>Second Wi-Fi name (optional, e.g. home + office)</label>
-<input name="ssid2" autocomplete="off" placeholder="blank = none">
+<input name="ssid2" autocomplete="off" maxlength="32" placeholder="blank = none">
 <label>Second Wi-Fi password</label>
-<input name="pass2" type="password" autocomplete="off">
+<input name="pass2" type="password" autocomplete="off" maxlength="64">
 <label>Translation server (WebSocket URI)</label>
-<input name="uri" value="ws://192.168.1.100:8765/v1" required>
+<input name="uri" value="ws://192.168.1.100:8765/v1" maxlength="191" required>
 <button type="submit">Save &amp; restart</button>
 </form>
 <small>UDP fallback listens on port 4210. The same phone/server can send plain text or NDJSON.
@@ -114,6 +117,33 @@ void reboot_task(void*) {
     esp_restart();
 }
 
+esp_err_t send_error(httpd_req_t* req, const char* status, const char* msg) {
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, msg);
+}
+
+// SoftAP clients are trusted; LAN requests must carry the device PIN.
+bool authorized(httpd_req_t* req, const std::string& body) {
+    if (http_req_from_softap(req)) return true;
+    return http_pin_matches(form_value(body, "pin").c_str());
+}
+
+esp_err_t forbidden(httpd_req_t* req) {
+    return send_error(req, "403 Forbidden", "Wrong or missing PIN (shown on the setup screen).");
+}
+
+// nullptr when all values fit, otherwise a message for the user.
+const char* check_lengths(const std::string& ssid, const std::string& pass,
+                          const std::string& ssid2, const std::string& pass2,
+                          const std::string& uri) {
+    if (!ConfigStore::wifi_valid(ssid, pass) || !ConfigStore::wifi_valid(ssid2, pass2)) {
+        return "Wi-Fi name must be at most 32 bytes and password at most 64.";
+    }
+    if (!ConfigStore::uri_valid(uri)) return "Server URI is too long (max 191 bytes).";
+    return nullptr;
+}
+
 esp_err_t root_get(httpd_req_t* req) {
     std::string page = kForm;
     // Pre-fill the server URI with the stored one.  The hard-coded default in
@@ -136,7 +166,7 @@ esp_err_t root_get(httpd_req_t* req) {
 esp_err_t status_get(httpd_req_t* req) {
     char json[192];
     std::snprintf(json, sizeof(json),
-                  "{\"ok\":true,\"fw\":\"%s\",\"board\":\"%s\",\"id\":\"%s\"}", "0.1.0",
+                  "{\"ok\":true,\"fw\":\"%s\",\"board\":\"%s\",\"id\":\"%s\"}", VTG_FW_VERSION,
                   "verta", g_store ? g_store->device_id().c_str() : "unknown");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, json);
@@ -145,15 +175,20 @@ esp_err_t status_get(httpd_req_t* req) {
 // Reads exactly Content-Length bytes into buf (NUL terminated).  One recv()
 // can return only part of the body: phone browsers often split the form across
 // TCP segments, and a short read would silently truncate the SSID/URI.
-bool read_body(httpd_req_t* req, char* buf, size_t cap) {
-    if (req->content_len <= 0) return false;
+bool read_body(httpd_req_t* req, char* buf, size_t cap, bool allow_empty = false) {
+    if (req->content_len <= 0) {
+        buf[0] = 0;
+        return allow_empty;
+    }
     if (static_cast<size_t>(req->content_len) >= cap) return false;
     const size_t want = static_cast<size_t>(req->content_len);
     size_t got = 0;
+    int timeouts = 0;
     while (got < want) {
         const int n = httpd_req_recv(req, buf + got, want - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= kMaxRecvTimeouts) continue;
         if (n <= 0) return false;
+        timeouts = 0;
         got += static_cast<size_t>(n);
     }
     buf[got] = 0;
@@ -171,6 +206,7 @@ esp_err_t save_post(httpd_req_t* req) {
     }
 
     const std::string raw(body);
+    if (!authorized(req, raw)) return forbidden(req);
     const std::string ssid = form_value(raw, "ssid");
     const std::string pass = form_value(raw, "pass");
     const std::string ssid2 = form_value(raw, "ssid2");
@@ -178,21 +214,26 @@ esp_err_t save_post(httpd_req_t* req) {
     std::string uri = form_value(raw, "uri");
 
     if (ssid.empty()) {
-        return httpd_resp_sendstr(req, "SSID is required. Go back and retry.");
+        return send_error(req, "400 Bad Request", "SSID is required. Go back and retry.");
     }
     // An emptied field means "keep the stored value", not "reset to the
     // built-in default": the URI is prefilled, so blank = leave it alone.
     if (uri.empty() && g_store) uri = g_store->load().ws_uri;
     if (uri.rfind("ws://", 0) != 0 && uri.rfind("wss://", 0) != 0) {
-        return httpd_resp_sendstr(req, "Server URI must start with ws:// or wss://");
+        return send_error(req, "400 Bad Request", "Server URI must start with ws:// or wss://");
+    }
+    if (const char* msg = check_lengths(ssid, pass, ssid2, pass2, uri)) {
+        return send_error(req, "400 Bad Request", msg);
     }
 
     if (g_store) {
-        g_store->set_wifi(ssid, pass);
-        if (!ssid2.empty()) {
-            g_store->set_wifi2(ssid2, pass2);
+        esp_err_t err = g_store->set_wifi(ssid, pass);
+        if (err == ESP_OK && !ssid2.empty()) err = g_store->set_wifi2(ssid2, pass2);
+        if (err == ESP_OK) err = g_store->set_ws_uri(uri);
+        if (err != ESP_OK) {
+            ESP_LOGE(kTag, "save failed: %s", esp_err_to_name(err));
+            return send_error(req, "500 Internal Server Error", "Could not save settings.");
         }
-        g_store->set_ws_uri(uri);
     }
     ESP_LOGI(kTag, "saved ssid=%s uri=%s", ssid.c_str(), uri.c_str());
     httpd_resp_set_type(req, "text/html; charset=utf-8");
@@ -232,9 +273,10 @@ esp_err_t lan_root_get(httpd_req_t* req) {
     const std::string ssid = html_escape(cfg.wifi_ssid);
     const std::string ssid2 = html_escape(cfg.wifi2_ssid);
     const std::string uri = html_escape(cfg.ws_uri);
+    const bool need_pin = !http_req_from_softap(req);
 
     std::string page;
-    page.reserve(1600);
+    page.reserve(2200);
     page +=
         "<!doctype html><html><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -245,23 +287,32 @@ esp_err_t lan_root_get(httpd_req_t* req) {
         "label{display:block;margin:16px 0 6px;font-size:13px;color:#9aa0a6}"
         "input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;"
         "border:1px solid #2a2f36;background:#15191e;color:#e8eaed;font-size:16px}"
+        "input[type=checkbox]{width:auto;margin-right:8px}"
         "button{margin-top:22px;width:100%;padding:13px;border:0;border-radius:10px;"
         "background:#4f8cff;color:#fff;font-size:16px;font-weight:600}"
         "small{display:block;margin-top:18px;line-height:1.5}"
         "</style></head><body><h1>Verta glasses</h1>"
         "<p>Wi-Fi is already set up. Change the translation server here; leave the "
         "Wi-Fi fields empty to keep the current network.</p>"
-        "<form method=\"POST\" action=\"/save\">"
+        "<form method=\"POST\" action=\"/save\">";
+    if (need_pin) {
+        page +=
+            "<label>Device PIN (shown on the glasses' setup screen)</label>"
+            "<input name=\"pin\" inputmode=\"numeric\" maxlength=\"6\" autocomplete=\"off\" "
+            "required>";
+    }
+    page +=
         "<label>Translation server (WebSocket URI)</label>"
-        "<input name=\"uri\" value=\"" + uri + "\" required>"
+        "<input name=\"uri\" value=\"" + uri + "\" maxlength=\"191\" required>"
         "<label>Wi-Fi name (blank = keep)</label>"
-        "<input name=\"ssid\" placeholder=\"" + ssid + "\" autocomplete=\"off\">"
+        "<input name=\"ssid\" placeholder=\"" + ssid + "\" maxlength=\"32\" autocomplete=\"off\">"
         "<label>Wi-Fi password (blank = keep)</label>"
-        "<input name=\"pass\" type=\"password\" autocomplete=\"off\">"
+        "<input name=\"pass\" type=\"password\" maxlength=\"64\" autocomplete=\"off\">"
         "<label>Second Wi-Fi name (blank = keep)</label>"
-        "<input name=\"ssid2\" placeholder=\"" + ssid2 + "\" autocomplete=\"off\">"
+        "<input name=\"ssid2\" placeholder=\"" + ssid2 + "\" maxlength=\"32\" autocomplete=\"off\">"
         "<label>Second Wi-Fi password</label>"
-        "<input name=\"pass2\" type=\"password\" autocomplete=\"off\">"
+        "<input name=\"pass2\" type=\"password\" maxlength=\"64\" autocomplete=\"off\">"
+        "<label><input type=\"checkbox\" name=\"clear2\" value=\"1\">Remove second Wi-Fi</label>"
         "<button type=\"submit\">Save &amp; restart</button></form>"
         "<small>Connected to <b>" + ssid + "</b>. The device restarts after saving."
         "</small></body></html>";
@@ -277,63 +328,74 @@ esp_err_t lan_save_post(httpd_req_t* req) {
     }
 
     const std::string raw(body);
+    if (!authorized(req, raw)) return forbidden(req);
     const std::string ssid = form_value(raw, "ssid");
     const std::string pass = form_value(raw, "pass");
     const std::string ssid2 = form_value(raw, "ssid2");
     const std::string pass2 = form_value(raw, "pass2");
     const std::string uri = form_value(raw, "uri");
+    const bool clear2 = form_value(raw, "clear2") == "1";
 
     if (uri.empty()) {
-        return httpd_resp_sendstr(req, "Server URI is required.");
+        return send_error(req, "400 Bad Request", "Server URI is required.");
     }
     if (uri.rfind("ws://", 0) != 0 && uri.rfind("wss://", 0) != 0) {
-        return httpd_resp_sendstr(req, "Server URI must start with ws:// or wss://");
+        return send_error(req, "400 Bad Request", "Server URI must start with ws:// or wss://");
+    }
+    if (const char* msg = check_lengths(ssid, pass, ssid2, pass2, uri)) {
+        return send_error(req, "400 Bad Request", msg);
     }
 
     if (g_lan_store) {
-        if (!ssid.empty()) {
-            g_lan_store->set_wifi(ssid, pass);
-            if (!ssid2.empty()) g_lan_store->set_wifi2(ssid2, pass2);
+        esp_err_t err = ESP_OK;
+        if (!ssid.empty()) err = g_lan_store->set_wifi(ssid, pass);
+        if (err == ESP_OK && clear2) {
+            err = g_lan_store->set_wifi2("", "");
+        } else if (err == ESP_OK && !ssid2.empty()) {
+            err = g_lan_store->set_wifi2(ssid2, pass2);
         }
-        g_lan_store->set_ws_uri(uri);
+        if (err == ESP_OK) err = g_lan_store->set_ws_uri(uri);
+        if (err != ESP_OK) {
+            ESP_LOGE(kTag, "lan save failed: %s", esp_err_to_name(err));
+            return send_error(req, "500 Internal Server Error", "Could not save settings.");
+        }
     }
-    ESP_LOGI(kTag, "lan settings saved: ssid=%s uri=%s",
-             ssid.empty() ? "(unchanged)" : ssid.c_str(), uri.c_str());
+    ESP_LOGI(kTag, "lan settings saved: ssid=%s ssid2=%s uri=%s",
+             ssid.empty() ? "(unchanged)" : ssid.c_str(),
+             clear2 ? "(cleared)" : (ssid2.empty() ? "(unchanged)" : ssid2.c_str()), uri.c_str());
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_sendstr(req, "<h2>Saved.</h2><p>Restarting...</p>");
     restart_soon();
     return ESP_OK;
 }
 
-// GET /ap and /ap/off only raise a flag: the app task owns the Wi-Fi state and
+// POST /ap and /ap/off only raise a flag: the app task owns the Wi-Fi state and
 // opens/closes the fallback AP on its next loop iteration.
-esp_err_t ap_on_get(httpd_req_t* req) {
-    g_ap_request.store(1);
+esp_err_t ap_request_post(httpd_req_t* req, int request) {
+    char body[128];
+    if (!read_body(req, body, sizeof(body), true)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "oversized body");
+    }
+    if (!authorized(req, body)) return forbidden(req);
+    g_ap_request.store(request);
     httpd_resp_set_type(req, "text/plain");
-    return httpd_resp_sendstr(req,
-                              "opening setup AP: http://192.168.4.1/  password vertaglass\n");
+    return httpd_resp_sendstr(req, request == 1
+                                       ? "opening setup AP: http://192.168.4.1/ "
+                                         "(SSID and password on the glasses' screen)\n"
+                                       : "closing setup AP\n");
 }
 
-esp_err_t ap_off_get(httpd_req_t* req) {
-    g_ap_request.store(2);
-    httpd_resp_set_type(req, "text/plain");
-    return httpd_resp_sendstr(req, "closing setup AP\n");
-}
-
-std::string ap_ssid(const std::string& prefix, const std::string& device_id) {
-    const std::string suffix =
-        device_id.size() >= 4 ? device_id.substr(device_id.size() - 4) : "0000";
-    return prefix + "-" + suffix;
-}
+esp_err_t ap_on_post(httpd_req_t* req) { return ap_request_post(req, 1); }
+esp_err_t ap_off_post(httpd_req_t* req) { return ap_request_post(req, 2); }
 
 // Applies the SoftAP config and starts (or re-starts) the radio in `mode`.
 // esp_wifi_start() answers ESP_ERR_WIFI_STATE when the driver already runs,
 // which is expected on the fallback path.
-esp_err_t start_ap_mode(const std::string& ssid, wifi_mode_t mode) {
+esp_err_t start_ap_mode(const std::string& ssid, const std::string& pass, wifi_mode_t mode) {
     wifi_config_t ap = {};
     std::strncpy(reinterpret_cast<char*>(ap.ap.ssid), ssid.c_str(), sizeof(ap.ap.ssid) - 1);
     ap.ap.ssid_len = static_cast<uint8_t>(ssid.size());
-    std::strncpy(reinterpret_cast<char*>(ap.ap.password), "vertaglass",
+    std::strncpy(reinterpret_cast<char*>(ap.ap.password), pass.c_str(),
                  sizeof(ap.ap.password) - 1);
     ap.ap.channel = 1;
     ap.ap.max_connection = 4;
@@ -360,18 +422,31 @@ esp_err_t start_ap(const std::string& prefix, const std::string& device_id) {
     err = esp_wifi_init(&init);
     if (err != ESP_OK) return err;
 
-    const std::string ssid = ap_ssid(prefix, device_id);
-    err = start_ap_mode(ssid, WIFI_MODE_AP);
+    const std::string ssid = provisioning_ap_ssid(prefix, device_id);
+    err = start_ap_mode(ssid, provisioning_ap_password(device_id), WIFI_MODE_AP);
     if (err != ESP_OK) return err;
 
-    ESP_LOGI(kTag, "AP \"%s\" password \"vertaglass\" -> http://192.168.4.1/", ssid.c_str());
+    ESP_LOGI(kTag, "AP \"%s\" (password on screen) -> http://192.168.4.1/", ssid.c_str());
     return ESP_OK;
 }
 
 }  // namespace
 
+std::string provisioning_ap_ssid(const std::string& prefix, const std::string& device_id) {
+    const std::string suffix =
+        device_id.size() >= 4 ? device_id.substr(device_id.size() - 4) : "0000";
+    return prefix + "-" + suffix;
+}
+
+std::string provisioning_ap_password(const std::string& device_id) {
+    std::string tail = device_id.size() >= 6 ? device_id.substr(device_id.size() - 6) : "000000";
+    for (char& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return "vtg-" + tail;
+}
+
 esp_err_t provisioning_start(ConfigStore& store, const std::string& ap_prefix) {
     g_store = &store;
+    http_auth_set_pin(store.pin());
     esp_err_t err = start_ap(ap_prefix, store.device_id());
     if (err != ESP_OK) return err;
 
@@ -417,6 +492,7 @@ esp_err_t provisioning_start(ConfigStore& store, const std::string& ap_prefix) {
 esp_err_t settings_register_http(httpd_handle_t server, ConfigStore& store) {
     if (!server) return ESP_ERR_INVALID_ARG;
     g_lan_store = &store;
+    http_auth_set_pin(store.pin());
 
     httpd_uri_t root = {};
     root.uri = "/";
@@ -429,20 +505,20 @@ esp_err_t settings_register_http(httpd_handle_t server, ConfigStore& store) {
     save.uri = "/save";
     save.method = HTTP_POST;
     save.handler = lan_save_post;
-    esp_err_t err2 = httpd_register_uri_handler(server, &save);
-    if (err2 != ESP_OK) return err2;
+    err = httpd_register_uri_handler(server, &save);
+    if (err != ESP_OK) return err;
 
     httpd_uri_t ap_on = {};
     ap_on.uri = "/ap";
-    ap_on.method = HTTP_GET;
-    ap_on.handler = ap_on_get;
-    err2 = httpd_register_uri_handler(server, &ap_on);
-    if (err2 != ESP_OK) return err2;
+    ap_on.method = HTTP_POST;
+    ap_on.handler = ap_on_post;
+    err = httpd_register_uri_handler(server, &ap_on);
+    if (err != ESP_OK) return err;
 
     httpd_uri_t ap_off = {};
     ap_off.uri = "/ap/off";
-    ap_off.method = HTTP_GET;
-    ap_off.handler = ap_off_get;
+    ap_off.method = HTTP_POST;
+    ap_off.handler = ap_off_post;
     return httpd_register_uri_handler(server, &ap_off);
 }
 
@@ -466,17 +542,16 @@ esp_err_t provisioning_fallback_start(ConfigStore& store, const std::string& ap_
     const esp_err_t werr = esp_wifi_init(&init);
     if (werr != ESP_OK && werr != ESP_ERR_WIFI_INIT_STATE) return werr;
 
-    const std::string ssid = ap_ssid(ap_prefix, store.device_id());
-    err = start_ap_mode(ssid, WIFI_MODE_APSTA);
+    const std::string ssid = provisioning_ap_ssid(ap_prefix, store.device_id());
+    err = start_ap_mode(ssid, provisioning_ap_password(store.device_id()), WIFI_MODE_APSTA);
     if (err != ESP_OK) return err;
 
-    // APSTA mode: the STA driver keeps running, so the reconnect loop must be
-    // paused, otherwise every retry scans and drags the AP channel around
-    // (phones report the AP as "unavailable").
+    // APSTA mode: the automatic reconnect loop is paused (every retry scans
+    // and drags the AP channel around); the app retries the station
+    // periodically instead via NetService::retry_wifi().
     wifi_pause_reconnect(true);
     g_ap_active = true;
-    ESP_LOGW(kTag, "fallback AP \"%s\" up (station keeps retrying) -> http://192.168.4.1/",
-             ssid.c_str());
+    ESP_LOGW(kTag, "fallback AP \"%s\" up -> http://192.168.4.1/", ssid.c_str());
     return ESP_OK;
 }
 
@@ -496,6 +571,13 @@ void provisioning_fallback_stop() {
 }
 
 bool provisioning_fallback_active() { return g_ap_active; }
+
+int provisioning_ap_clients() {
+    if (!g_ap_active) return 0;
+    wifi_sta_list_t list = {};
+    if (esp_wifi_ap_get_sta_list(&list) != ESP_OK) return 0;
+    return list.num;
+}
 
 void provisioning_request_ap(bool on) { g_ap_request.store(on ? 1 : 2); }
 
