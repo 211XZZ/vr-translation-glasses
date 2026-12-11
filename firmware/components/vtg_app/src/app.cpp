@@ -9,6 +9,7 @@
 
 #include "button.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -82,7 +83,7 @@ struct App::Impl {
     enum class ApState { Off, WifiDown, Manual };
     ApState ap_state = ApState::Off;
     bool boot_confirmed = false;
-    uint32_t net_start_ms = 0;
+    uint32_t wifi_seen_ms = 0;
     uint32_t boot_ms = 0;
     uint32_t last_rev = 0;
     uint32_t splash_until = 0;
@@ -137,6 +138,15 @@ void App::Impl::run() {
         err = nvs_flash_init();
     }
     if (err != ESP_OK) ESP_LOGE(kTag, "nvs init: %s", esp_err_to_name(err));
+
+#if CONFIG_PM_ENABLE
+    // Frequency scaling only; light sleep would stall I2S capture and the I2C panel.
+    esp_pm_config_t pm = {};
+    pm.max_freq_mhz = 240;
+    pm.min_freq_mhz = 80;
+    pm.light_sleep_enable = false;
+    if (esp_pm_configure(&pm) != ESP_OK) ESP_LOGW(kTag, "esp_pm_configure failed");
+#endif
 
     store.init();
     cfg = store.load();
@@ -218,7 +228,7 @@ void App::Impl::run() {
             ESP_LOGE(kTag, "net start failed");
             net.reset();
         } else {
-            net_start_ms = now_ms();
+            wifi_seen_ms = now_ms();
             // Same HTTP server also accepts firmware updates over Wi-Fi, and
             // hosts the settings page so the translation-server URI can be
             // changed from a browser without wiping NVS and re-pairing.
@@ -275,11 +285,14 @@ void App::Impl::run() {
 
         update_idle(now);
 
-        // Confirm the running image only after it has survived ~10 s of init
-        // and main-loop work.  With rollback enabled the bootloader reverts an
-        // image that resets before this point (note: power-cycling within the
-        // window also counts as "not confirmed").
-        if (!boot_confirmed && static_cast<int32_t>(now - boot_ms) > 10000) {
+        const bool wifi_up = net && net->stats().wifi;
+        if (wifi_up) wifi_seen_ms = now;
+
+        // Confirm the running image only after ~10 s of uptime and, when Wi-Fi
+        // is configured, a working station link: an image that cannot get
+        // online stays PENDING_VERIFY and is rolled back on the next reset.
+        if (!boot_confirmed && static_cast<int32_t>(now - boot_ms) > 10000 &&
+            (!net || wifi_up)) {
             ota_boot_confirm();
             boot_confirmed = true;
         }
@@ -296,9 +309,8 @@ void App::Impl::run() {
             case ApRequest::None:
                 break;
         }
-        const bool wifi_up = net && net->stats().wifi;
         if (net && ap_state == ApState::Off && !wifi_up &&
-            static_cast<int32_t>(now - net_start_ms) > 20000) {
+            static_cast<int32_t>(now - wifi_seen_ms) > 20000) {
             ESP_LOGW(kTag, "no wifi for 20 s, opening fallback setup AP");
             open_ap(ApState::WifiDown);
         } else if (ap_state == ApState::WifiDown && wifi_up) {
@@ -578,20 +590,24 @@ void App::Impl::update_idle(uint32_t now) {
 void App::Impl::send_audio() {
     if (!audio || !net) return;
     int16_t pcm[320];
-    const size_t n = audio->read(pcm, 320, 0);
-    if (n == 0) return;
-    if (!net->stats().ws) return;
+    // The loop runs every ~50 ms (800 samples at 16 kHz): drain the ring
+    // instead of reading one 320-sample block per pass.
+    for (int i = 0; i < 8; ++i) {
+        const size_t n = audio->read(pcm, 320, 0);
+        if (n == 0) return;
+        if (!net->stats().ws) continue;
 
-    UplinkHeader hdr = {};
-    std::memcpy(hdr.magic, "VTG1", 4);
-    hdr.seq = audio_seq++;
-    hdr.samples = static_cast<uint16_t>(n);
-    hdr.ts_ms = now_ms();
+        UplinkHeader hdr = {};
+        std::memcpy(hdr.magic, "VTG1", 4);
+        hdr.seq = audio_seq++;
+        hdr.samples = static_cast<uint16_t>(n);
+        hdr.ts_ms = now_ms();
 
-    uint8_t buf[sizeof(UplinkHeader) + sizeof(pcm)];
-    std::memcpy(buf, &hdr, sizeof(hdr));
-    std::memcpy(buf + sizeof(hdr), pcm, n * sizeof(int16_t));
-    net->send_binary(buf, sizeof(hdr) + n * sizeof(int16_t));
+        uint8_t buf[sizeof(UplinkHeader) + sizeof(pcm)];
+        std::memcpy(buf, &hdr, sizeof(hdr));
+        std::memcpy(buf + sizeof(hdr), pcm, n * sizeof(int16_t));
+        net->send_binary(buf, sizeof(hdr) + n * sizeof(int16_t));
+    }
 }
 
 std::vector<std::string> App::Impl::subtitle_lines() const {
@@ -635,8 +651,9 @@ std::vector<std::string> App::Impl::setup_lines() const {
     const std::string id = store.device_id();
     const std::string suffix = id.size() >= 4 ? id.substr(id.size() - 4) : "0000";
     lines.emplace_back("AP " + std::string(CONFIG_VTG_DEVICE_NAME) + "-" + suffix);
-    lines.emplace_back("Pass vertaglass");
+    lines.emplace_back("Pass " + provisioning_ap_password(store.pin()));
     lines.emplace_back("Open 192.168.4.1");
+    lines.emplace_back("PIN " + store.pin());
     return lines;
 }
 

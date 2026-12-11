@@ -32,7 +32,7 @@ status  : http://192.168.x.x:8765/
 **眼镜怎么连？** 第一次开机屏幕会显示配网热点：
 
 ```
-AP Verta-XXXX   密码 vertaglass
+AP Verta-XXXX   密码 vtg-<PIN>（见眼镜屏幕）
 ```
 
 手机连上热点 → 打开 `http://192.168.4.1/` → Wi-Fi 名/密码填家里的网络 →

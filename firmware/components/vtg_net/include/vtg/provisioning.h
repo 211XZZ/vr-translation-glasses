@@ -33,10 +33,11 @@ bool provisioning_fallback_active();
 // Number of phones joined to the fallback AP (0 when it is down).
 int provisioning_ap_clients();
 
-// SoftAP SSID ("<prefix>-XXXX") and per-device WPA2 password ("vtg-xxxxxx",
-// from the MAC); both are shown on the setup screen.
+// SoftAP SSID ("<prefix>-XXXX") and per-device WPA2 password ("vtg-<PIN>");
+// both are shown on the setup screen.  The password must not be derivable
+// from the MAC: softAP clients skip the PIN check.
 std::string provisioning_ap_ssid(const std::string& prefix, const std::string& device_id);
-std::string provisioning_ap_password(const std::string& device_id);
+std::string provisioning_ap_password(const std::string& pin);
 
 // POST /ap and /ap/off only raise a request; the app task owns the Wi-Fi state
 // and acts on it on the next loop iteration.  LAN callers send form field pin.

@@ -423,7 +423,8 @@ esp_err_t start_ap(const std::string& prefix, const std::string& device_id) {
     if (err != ESP_OK) return err;
 
     const std::string ssid = provisioning_ap_ssid(prefix, device_id);
-    err = start_ap_mode(ssid, provisioning_ap_password(device_id), WIFI_MODE_AP);
+    err = start_ap_mode(ssid, provisioning_ap_password(g_store ? g_store->pin() : std::string()),
+                        WIFI_MODE_AP);
     if (err != ESP_OK) return err;
 
     ESP_LOGI(kTag, "AP \"%s\" (password on screen) -> http://192.168.4.1/", ssid.c_str());
@@ -438,10 +439,8 @@ std::string provisioning_ap_ssid(const std::string& prefix, const std::string& d
     return prefix + "-" + suffix;
 }
 
-std::string provisioning_ap_password(const std::string& device_id) {
-    std::string tail = device_id.size() >= 6 ? device_id.substr(device_id.size() - 6) : "000000";
-    for (char& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return "vtg-" + tail;
+std::string provisioning_ap_password(const std::string& pin) {
+    return "vtg-" + (pin.size() == 6 ? pin : std::string("000000"));
 }
 
 esp_err_t provisioning_start(ConfigStore& store, const std::string& ap_prefix) {
@@ -543,7 +542,7 @@ esp_err_t provisioning_fallback_start(ConfigStore& store, const std::string& ap_
     if (werr != ESP_OK && werr != ESP_ERR_WIFI_INIT_STATE) return werr;
 
     const std::string ssid = provisioning_ap_ssid(ap_prefix, store.device_id());
-    err = start_ap_mode(ssid, provisioning_ap_password(store.device_id()), WIFI_MODE_APSTA);
+    err = start_ap_mode(ssid, provisioning_ap_password(store.pin()), WIFI_MODE_APSTA);
     if (err != ESP_OK) return err;
 
     // APSTA mode: the automatic reconnect loop is paused (every retry scans

@@ -49,7 +49,7 @@ ls /dev/cu.*
 
 ### 情况 A：眼镜还没配网（开机进 `Verta-XXXX` 热点）
 
-1. 电脑连上热点 `Verta-XXXX`，密码 `vertaglass`
+1. 电脑连上热点 `Verta-XXXX`，密码见眼镜屏幕（`vtg-` + 6 位 PIN）
 2. 推送（需要眼镜设置页上显示的 6 位 PIN，用 `--pin` 传入或设环境变量 `VTG_PIN`）：
 
 ```bash
