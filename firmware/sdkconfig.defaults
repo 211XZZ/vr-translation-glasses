@@ -1,0 +1,44 @@
+# Verta glasses defaults.  Run `idf.py set-target esp32s3` once, then
+# `idf.py menuconfig` to set Wi-Fi / server, or leave Wi-Fi empty and use the
+# SoftAP provisioning page on first boot.
+
+CONFIG_IDF_TARGET="esp32s3"
+
+# 8 MB flash (works on 8 MB and 16 MB DevKitC boards).  See partitions.csv
+# before changing the partition table for a 4 MB board.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Mobile browsers send around 1 KB of request headers when submitting the
+# setup form.  The 512-byte ESP-IDF default makes POST /save fail with
+# 431 "Request Header Fields Too Large".  This limit is compile-time only:
+# httpd_config_t has no runtime field for it.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=4096
+
+# No PSRAM required.  Enable OPI PSRAM only if your module is N16R8.
+# CONFIG_SPIRAM is not set
+
+CONFIG_ESP32S3_DEFAULT_CPU_FREQ_240=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+CONFIG_COMPILER_CXX_EXCEPTIONS=n
+CONFIG_COMPILER_CXX_RTTI=n
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
+
+# A/B rollback: the bootloader reverts an OTA image that resets before the app
+# confirms it (~10 s of healthy running, see vtg_app/src/app.cpp).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Wi-Fi: keep latency low enough for live subtitles while still allowing
+# modem sleep; the driver tunes these at runtime.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=y
+CONFIG_LWIP_MAX_SOCKETS=8
+CONFIG_LWIP_SO_RCVBUF=y

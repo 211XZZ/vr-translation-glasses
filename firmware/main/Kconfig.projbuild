@@ -1,0 +1,203 @@
+menu "Verta Glasses"
+
+config VTG_DEVICE_NAME
+    string "Device name prefix (SoftAP / BLE advertising)"
+    default "Verta"
+
+choice VTG_BOARD
+    prompt "Board profile"
+    default VTG_BOARD_DEVKIT
+    help
+        DevKit: ESP32-S3-DevKitC + 0.96" SSD1306 I2C OLED + INMP441.
+        Glasses: custom PCB with a UART/HDMI display bridge.
+        Headless: CI / bench, no peripherals.
+
+config VTG_BOARD_DEVKIT
+    bool "ESP32-S3 DevKit + 0.96\" I2C OLED (bring-up)"
+config VTG_BOARD_GLASSES
+    bool "Custom glasses PCB (UART bridge + I2S mic)"
+config VTG_BOARD_HEADLESS
+    bool "Headless (bench / CI)"
+endchoice
+
+menu "Pins"
+config VTG_PIN_I2C_SDA
+    int "I2C SDA GPIO"
+    range -1 48
+    default 4 if VTG_BOARD_DEVKIT
+    default 14 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_I2C_SCL
+    int "I2C SCL GPIO"
+    range -1 48
+    default 5 if VTG_BOARD_DEVKIT
+    default 21 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_OLED_RST
+    int "OLED reset GPIO (-1 if tied to board reset)"
+    range -1 48
+    default -1
+config VTG_PIN_MIC_BCLK
+    int "I2S mic BCLK/SCK GPIO"
+    range -1 48
+    default 6 if VTG_BOARD_DEVKIT
+    default 12 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_MIC_WS
+    int "I2S mic WS/LRCK GPIO"
+    range -1 48
+    default 7 if VTG_BOARD_DEVKIT
+    default 11 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_MIC_DIN
+    int "I2S mic DIN/SD GPIO"
+    range -1 48
+    default 8 if VTG_BOARD_DEVKIT
+    default 13 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_BUTTON
+    int "User button GPIO (active low)"
+    range -1 48
+    default 0
+config VTG_PIN_BATT_ADC
+    int "Battery divider ADC GPIO (-1 if none)"
+    range -1 48
+    default -1 if VTG_BOARD_DEVKIT
+    default 1 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_BRIDGE_TX
+    int "Display bridge UART TX GPIO"
+    range -1 48
+    default -1 if VTG_BOARD_DEVKIT
+    default 17 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_BRIDGE_RX
+    int "Display bridge UART RX GPIO"
+    range -1 48
+    default -1 if VTG_BOARD_DEVKIT
+    default 18 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_BRIDGE_EN
+    int "Display bridge enable GPIO"
+    range -1 48
+    default -1 if VTG_BOARD_DEVKIT
+    default 48 if VTG_BOARD_GLASSES
+    default -1
+config VTG_PIN_LED
+    int "Status LED GPIO"
+    range -1 48
+    default -1 if VTG_BOARD_DEVKIT
+    default 6 if VTG_BOARD_GLASSES
+    default -1
+endmenu
+
+choice VTG_DISPLAY
+    prompt "Display driver"
+    default VTG_DISPLAY_SSD1306 if VTG_BOARD_DEVKIT
+    default VTG_DISPLAY_BRIDGE if VTG_BOARD_GLASSES
+    default VTG_DISPLAY_NONE
+config VTG_DISPLAY_SSD1306
+    bool "SSD1306 I2C 128x64"
+config VTG_DISPLAY_BRIDGE
+    bool "UART text bridge (HDMI/MIPI driver board)"
+config VTG_DISPLAY_NONE
+    bool "None"
+endchoice
+
+config VTG_DISPLAY_WIDTH
+    int "Panel width (px)"
+    default 128
+    range 32 1024
+config VTG_DISPLAY_HEIGHT
+    int "Panel height (px)"
+    default 64
+    range 16 1024
+config VTG_DISPLAY_I2C_ADDR
+    hex "SSD1306 I2C address"
+    default 0x3C
+config VTG_DISPLAY_MIRROR_X
+    bool "Pre-mirror the panel for the HUD combiner"
+    default y
+    help
+        The HUD combiner film is a mirror: looking at the reflection reverses
+        the image left to right.  Enabling this uses the SSD1306 segment remap
+        command 0xA0 instead of 0xA1, so text reads correctly in the
+        reflection.  Disable it when looking at the bare panel during bench
+        bring-up.
+
+        UART bridge panels own their font engine: mirroring must be done in
+        the bridge firmware, this switch does not affect them.
+config VTG_BRIDGE_BAUD
+    int "Display bridge baud rate"
+    default 115200
+
+config VTG_BRIGHTNESS
+    int "Default brightness (0-255)"
+    default 200
+    range 0 255
+config VTG_SUBTITLE_LINES
+    int "Subtitle lines on screen"
+    default 3
+    range 1 6
+config VTG_SUBTITLE_TTL_MS
+    int "Subtitle lifetime (ms)"
+    default 8000
+    range 1000 120000
+config VTG_SHOW_SOURCE
+    bool "Show source text above translation by default"
+    default n
+config VTG_IDLE_DIM_SEC
+    int "Dim display after N seconds idle (0 = never)"
+    default 30
+    range 0 3600
+
+menu "Network"
+config VTG_WIFI_SSID
+    string "Wi-Fi SSID (empty = SoftAP provisioning)"
+    default ""
+config VTG_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default ""
+config VTG_WS_URI
+    string "Translation server WebSocket URI"
+    default "ws://192.168.1.100:8765/v1"
+config VTG_WS_ENABLED
+    bool "Enable WebSocket transport"
+    default y
+config VTG_UDP_ENABLED
+    bool "Enable UDP transport (legacy/simple senders)"
+    default y
+config VTG_UDP_PORT
+    int "UDP listen port"
+    default 4210
+endmenu
+
+menu "Audio"
+config VTG_AUDIO_ENABLED
+    bool "Enable I2S microphone capture"
+    default y
+config VTG_AUDIO_UPLINK
+    bool "Stream microphone PCM to the server"
+    depends on VTG_AUDIO_ENABLED
+    default n
+    help
+        Off by default: v1 uses the phone microphone and the glasses only
+        render subtitles.  Enable for glasses-mic mode; the server must accept
+        16 kHz mono s16le binary frames with a 12-byte VTG1 header.
+config VTG_AUDIO_SAMPLE_RATE
+    int "Sample rate (Hz)"
+    depends on VTG_AUDIO_ENABLED
+    default 16000
+config VTG_MIC_SHIFT
+    int "Mic 32-bit to 16-bit right shift (lower = more gain)"
+    depends on VTG_AUDIO_ENABLED
+    default 14
+    range 8 20
+endmenu
+
+config VTG_BATT_RATIO_X100
+    int "Battery divider ratio x100 (200 = 2:1)"
+    default 200
+    range 100 500
+
+endmenu

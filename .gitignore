@@ -1,0 +1,14 @@
+# build output
+firmware/build/
+build/
+.work/
+DerivedData/
+*.bin.orig
+
+# editor / OS
+.DS_Store
+xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# secrets
+tools/.env

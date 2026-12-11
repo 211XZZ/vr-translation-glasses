@@ -1,0 +1,4 @@
+# Python dependencies for the translation server.
+# macOS: brew install portaudio   (needed by sounddevice)
+aiohttp>=3.9
+sounddevice>=0.4.6

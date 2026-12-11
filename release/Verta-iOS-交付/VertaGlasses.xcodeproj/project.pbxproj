@@ -1,0 +1,383 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		02A27B78AC46AE7D0D29D45F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D0E743D079226D91AB8CAC04 /* Assets.xcassets */; };
+		2FA4D6C7ABF9D00EC9ACE989 /* VertaGlassesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C2E780CA348D37AD731E385 /* VertaGlassesApp.swift */; };
+		39CBA044EC1B35193D63F3F2 /* TextUtils.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9B1256FF5D6C269C6197E48 /* TextUtils.swift */; };
+		60A37ED187B5B317A10C760E /* CorpusStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D26C75B9938212B4241175D4 /* CorpusStore.swift */; };
+		64C67FC13F6CAF1137A64A50 /* PracticeDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 586485FFB80C550CDFFDE5FC /* PracticeDefaults.swift */; };
+		6EE624F4D0BDF6F4CFF50EA3 /* SpeechEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15491DE6790122AEE3ACF052 /* SpeechEngine.swift */; };
+		7515CD08CC0E2B5006EFC10B /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 72C08661A8A1746EE2B716C3 /* Foundation.framework */; };
+		7792441C24767A56DE4266B3 /* AppleTranslator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BEC470CDBE2CAA9F75C681D /* AppleTranslator.swift */; };
+		78D785329D3F52DC99681EB4 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6240C363603A2BCFA8DD435 /* AppModel.swift */; };
+		8B967133207B20C6B9794632 /* PracticeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4043D01F17A1D6BD4025434D /* PracticeView.swift */; };
+		8F6976A7A9063D259811E6BD /* Speaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F1E68DF965C1B2FC90C2013 /* Speaker.swift */; };
+		97E6FA72A455EC86D9431C76 /* PhoneServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8151EAECD0F8DA036F6071FC /* PhoneServer.swift */; };
+		B9C96F23349265D28FDF5DB5 /* Translator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F73728E9C79269B9873F1D7 /* Translator.swift */; };
+		C95C6C9E1701E65777EED683 /* LocalAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD191DBFA4AD43847A499792 /* LocalAddress.swift */; };
+		E3BF457571168F9FAE50477A /* Pronunciation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9706FAC5B259111DF67B9AD /* Pronunciation.swift */; };
+		F26FF13381F8BD6F5D33C492 /* CorpusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565D533CAE5FD5615784468C /* CorpusView.swift */; };
+		FF176E2D026BD1AFF7D7829C /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A00CA8A484011B1D90EC607 /* ContentView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		15491DE6790122AEE3ACF052 /* SpeechEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SpeechEngine.swift; sourceTree = "<group>"; };
+		3F1E68DF965C1B2FC90C2013 /* Speaker.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Speaker.swift; sourceTree = "<group>"; };
+		4043D01F17A1D6BD4025434D /* PracticeView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PracticeView.swift; sourceTree = "<group>"; };
+		4BEC470CDBE2CAA9F75C681D /* AppleTranslator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppleTranslator.swift; sourceTree = "<group>"; };
+		565D533CAE5FD5615784468C /* CorpusView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CorpusView.swift; sourceTree = "<group>"; };
+		586485FFB80C550CDFFDE5FC /* PracticeDefaults.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PracticeDefaults.swift; sourceTree = "<group>"; };
+		6A00CA8A484011B1D90EC607 /* ContentView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		72C08661A8A1746EE2B716C3 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		7F73728E9C79269B9873F1D7 /* Translator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Translator.swift; sourceTree = "<group>"; };
+		8151EAECD0F8DA036F6071FC /* PhoneServer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PhoneServer.swift; sourceTree = "<group>"; };
+		861BB6FDA7EAEEBE4ABEAFBA /* VertaGlasses.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VertaGlasses.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9C2E780CA348D37AD731E385 /* VertaGlassesApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VertaGlassesApp.swift; sourceTree = "<group>"; };
+		A9B1256FF5D6C269C6197E48 /* TextUtils.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TextUtils.swift; sourceTree = "<group>"; };
+		C6240C363603A2BCFA8DD435 /* AppModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		CD191DBFA4AD43847A499792 /* LocalAddress.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LocalAddress.swift; sourceTree = "<group>"; };
+		D0E743D079226D91AB8CAC04 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D26C75B9938212B4241175D4 /* CorpusStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CorpusStore.swift; sourceTree = "<group>"; };
+		E9706FAC5B259111DF67B9AD /* Pronunciation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Pronunciation.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0C8774EDE8EE43628A2C2BB4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7515CD08CC0E2B5006EFC10B /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3636FCB5B60102EA4D6E1E1C /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				D33856BF505DD3B936D9E06A /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		6C27EB2C7CA7C9B1CCEC1120 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				861BB6FDA7EAEEBE4ABEAFBA /* VertaGlasses.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A0D27C1C64E806A54E111D7A /* VertaGlasses */ = {
+			isa = PBXGroup;
+			children = (
+				C6240C363603A2BCFA8DD435 /* AppModel.swift */,
+				4BEC470CDBE2CAA9F75C681D /* AppleTranslator.swift */,
+				6A00CA8A484011B1D90EC607 /* ContentView.swift */,
+				D26C75B9938212B4241175D4 /* CorpusStore.swift */,
+				565D533CAE5FD5615784468C /* CorpusView.swift */,
+				CD191DBFA4AD43847A499792 /* LocalAddress.swift */,
+				8151EAECD0F8DA036F6071FC /* PhoneServer.swift */,
+				586485FFB80C550CDFFDE5FC /* PracticeDefaults.swift */,
+				4043D01F17A1D6BD4025434D /* PracticeView.swift */,
+				E9706FAC5B259111DF67B9AD /* Pronunciation.swift */,
+				3F1E68DF965C1B2FC90C2013 /* Speaker.swift */,
+				15491DE6790122AEE3ACF052 /* SpeechEngine.swift */,
+				A9B1256FF5D6C269C6197E48 /* TextUtils.swift */,
+				7F73728E9C79269B9873F1D7 /* Translator.swift */,
+				9C2E780CA348D37AD731E385 /* VertaGlassesApp.swift */,
+				D0E743D079226D91AB8CAC04 /* Assets.xcassets */,
+			);
+			name = VertaGlasses;
+			path = VertaGlasses;
+			sourceTree = "<group>";
+		};
+		D33856BF505DD3B936D9E06A /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				72C08661A8A1746EE2B716C3 /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		E65DBC372F8670CEE1C7A285 = {
+			isa = PBXGroup;
+			children = (
+				6C27EB2C7CA7C9B1CCEC1120 /* Products */,
+				3636FCB5B60102EA4D6E1E1C /* Frameworks */,
+				A0D27C1C64E806A54E111D7A /* VertaGlasses */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		737F219C46334719D2D2D06A /* VertaGlasses */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C910DE30942845561128298D /* Build configuration list for PBXNativeTarget "VertaGlasses" */;
+			buildPhases = (
+				03C2EE867AEFF384C3B837A9 /* Sources */,
+				0C8774EDE8EE43628A2C2BB4 /* Frameworks */,
+				A7C9AABF6BD587036835B304 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VertaGlasses;
+			productName = VertaGlasses;
+			productReference = 861BB6FDA7EAEEBE4ABEAFBA /* VertaGlasses.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		9EAB558F3B56EAFAB654109F /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = CB99067DA278C03CA49616D8 /* Build configuration list for PBXProject "VertaGlasses" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = E65DBC372F8670CEE1C7A285;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 100;
+			productRefGroup = 6C27EB2C7CA7C9B1CCEC1120 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				737F219C46334719D2D2D06A /* VertaGlasses */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A7C9AABF6BD587036835B304 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				02A27B78AC46AE7D0D29D45F /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		03C2EE867AEFF384C3B837A9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				78D785329D3F52DC99681EB4 /* AppModel.swift in Sources */,
+				7792441C24767A56DE4266B3 /* AppleTranslator.swift in Sources */,
+				FF176E2D026BD1AFF7D7829C /* ContentView.swift in Sources */,
+				60A37ED187B5B317A10C760E /* CorpusStore.swift in Sources */,
+				F26FF13381F8BD6F5D33C492 /* CorpusView.swift in Sources */,
+				C95C6C9E1701E65777EED683 /* LocalAddress.swift in Sources */,
+				97E6FA72A455EC86D9431C76 /* PhoneServer.swift in Sources */,
+				64C67FC13F6CAF1137A64A50 /* PracticeDefaults.swift in Sources */,
+				8B967133207B20C6B9794632 /* PracticeView.swift in Sources */,
+				E3BF457571168F9FAE50477A /* Pronunciation.swift in Sources */,
+				8F6976A7A9063D259811E6BD /* Speaker.swift in Sources */,
+				6EE624F4D0BDF6F4CFF50EA3 /* SpeechEngine.swift in Sources */,
+				39CBA044EC1B35193D63F3F2 /* TextUtils.swift in Sources */,
+				B9C96F23349265D28FDF5DB5 /* Translator.swift in Sources */,
+				2FA4D6C7ABF9D00EC9ACE989 /* VertaGlassesApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		4692170EEF8A309A04A44422 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		536E9ECA02168D36137FAAA4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		9773C3873EFDC6949D160531 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = VertaGlasses/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.verta.glasses;
+				PRODUCT_NAME = VertaGlasses;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		BB53192D99BAD41E90A490F1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = VertaGlasses/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.verta.glasses;
+				PRODUCT_NAME = VertaGlasses;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C910DE30942845561128298D /* Build configuration list for PBXNativeTarget "VertaGlasses" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9773C3873EFDC6949D160531 /* Release */,
+				BB53192D99BAD41E90A490F1 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CB99067DA278C03CA49616D8 /* Build configuration list for PBXProject "VertaGlasses" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4692170EEF8A309A04A44422 /* Debug */,
+				536E9ECA02168D36137FAAA4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 9EAB558F3B56EAFAB654109F /* Project object */;
+}
