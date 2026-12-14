@@ -14,6 +14,21 @@
 | **手机 App（推荐）** | iPhone 跑 WebSocket 服务端，眼镜直连；翻译全部离线 | ✅ 真机可用 |
 | 电脑服务端 | Mac/树莓派跑 `tools/translate_server.py`，需蓝牙耳机麦克风 | ✅ 可用 |
 
+## 实物
+
+原型为单眼合光结构：旧眼镜框 + 30 mm 非球面透镜 + 12×9 cm 分光镜，OLED 经 45° 分光镜叠在视线前方；主机用 ESP32-S3，桌面上可见卡尺、镜片与正在装配的光路件。
+
+<table>
+<tr>
+<td width="52%" valign="top"><img src="docs/images/desk-setup.jpg" alt="Verta 原型工作台：眼镜框、透镜、分光镜与卡尺"></td>
+<td width="48%" valign="top"><img src="docs/images/app-ios.jpg" alt="Verta iOS App：连接状态、跟读练习与最近一句双向字幕"></td>
+</tr>
+<tr>
+<td align="center"><sub>原型与装配现场（眼镜框 / 透镜 / 分光镜 / 卡尺）</sub></td>
+<td align="center"><sub>iPhone 端 Verta：眼镜已连接，最近一句中英对照</sub></td>
+</tr>
+</table>
+
 ## 目录
 
 ```
@@ -26,6 +41,7 @@ docs/                     设计与协议文档
   translation-server.md     电脑端服务端部署
   ota.md                    OTA 与回滚
   icon-1024.png             应用图标预览
+  images/                   实物照片与 App 截图（README 展示用）
 firmware/                 ESP32-S3 固件（ESP-IDF v5.4）
   components/               vtg_core / font / board / config / display / net / audio / power / app
   host/                     主机单元测试
