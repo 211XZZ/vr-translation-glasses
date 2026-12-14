@@ -20,7 +20,7 @@ const uint8_t kInit[] = {
     0xD3, 0x00,  // display offset
     0x40,        // start line 0
     0x8D, 0x14,  // charge pump on
-    0x20, 0x00,  // horizontal addressing; writes are windowed with 0x21/0x22
+    0x20, 0x02,  // page addressing: show_bitmap() positions each page with 0xB0|page
     // 0xA0 / 0xA1 (segment remap) is sent in init(): the HUD combiner mirrors
     // the panel, so the mapping depends on VTG_DISPLAY_MIRROR_X.
     0xC8,        // COM scan direction
@@ -154,13 +154,9 @@ DisplayInfo Ssd1306Display::info() const {
     return i;
 }
 
-esp_err_t Ssd1306Display::send_span(int page, int x0, int x1, const uint8_t* data) {
+esp_err_t Ssd1306Display::send_page(int page, const uint8_t* data, size_t len) {
     if (!dev_) return ESP_ERR_INVALID_STATE;
-    const uint8_t window[] = {0x21, static_cast<uint8_t>(x0), static_cast<uint8_t>(x1),
-                              0x22, static_cast<uint8_t>(page), static_cast<uint8_t>(page)};
-    const esp_err_t err = cmds(window, sizeof(window));
-    if (err != ESP_OK) return err;
-    const size_t len = static_cast<size_t>(x1 - x0 + 1);
+    if (len > static_cast<size_t>(w_)) len = static_cast<size_t>(w_);
     tx_.resize(len + 1);
     tx_[0] = 0x40;  // control: data stream
     std::memcpy(tx_.data() + 1, data, len);
@@ -172,7 +168,10 @@ esp_err_t Ssd1306Display::clear_panel() {
     std::fill(page_.begin(), page_.end(), 0);
     std::fill(shadow_.begin(), shadow_.end(), 0);
     for (int page = 0; page < pages_; ++page) {
-        const esp_err_t err = send_span(page, 0, w_ - 1, page_.data());
+        const uint8_t addr[] = {static_cast<uint8_t>(0xB0 | page), 0x00, 0x10};
+        esp_err_t err = cmds(addr, sizeof(addr));
+        if (err != ESP_OK) return err;
+        err = send_page(page, page_.data(), static_cast<size_t>(w_));
         if (err != ESP_OK) return err;
     }
     force_full_ = false;
@@ -185,40 +184,32 @@ esp_err_t Ssd1306Display::show_bitmap(const Framebuffer& fb) {
     const bool force = force_full_;
     esp_err_t last = ESP_OK;
 
-    const int fb_w = std::min(w_, fb.width());
-    const int stride = fb.stride();
-    const uint8_t* src = fb.data();
-
     for (int page = 0; page < pages_; ++page) {
-        // Row-major MSB-left framebuffer -> SSD1306 column bytes (LSB = top).
-        std::fill(page_.begin(), page_.end(), 0);
-        for (int bit = 0; bit < 8; ++bit) {
-            const int y = page * 8 + bit;
-            if (y >= fb.height()) break;
-            const uint8_t* row = src + static_cast<size_t>(y) * stride;
-            const uint8_t mask = static_cast<uint8_t>(1u << bit);
-            for (int xb = 0; xb * 8 < fb_w; ++xb) {
-                const uint8_t v = row[xb];
-                if (!v) continue;
-                const int xn = std::min(8, fb_w - xb * 8);
-                for (int k = 0; k < xn; ++k) {
-                    if (v & (0x80u >> k)) page_[xb * 8 + k] |= mask;
-                }
+        int first = -1;
+        int lastx = -1;
+        for (int x = 0; x < w_; ++x) {
+            uint8_t b = 0;
+            for (int bit = 0; bit < 8; ++bit) {
+                if (fb.pixel(x, page * 8 + bit)) b |= static_cast<uint8_t>(1u << bit);
+            }
+            page_[x] = b;
+            if (b != shadow_[static_cast<size_t>(page) * w_ + x]) {
+                if (first < 0) first = x;
+                lastx = x;
             }
         }
+        if (first < 0 && !force) continue;
+        (void)first; (void)lastx;
 
-        uint8_t* shadow = &shadow_[static_cast<size_t>(page) * w_];
-        int first = 0;
-        int lastx = w_ - 1;
-        if (!force) {
-            while (first < w_ && page_[first] == shadow[first]) ++first;
-            if (first == w_) continue;
-            while (lastx > first && page_[lastx] == shadow[lastx]) --lastx;
-        }
-
-        last = send_span(page, first, lastx, page_.data() + first);
+        // Unchanged pages are skipped, so every written page must set its own
+        // address; that only works in page addressing mode (see kInit).
+        const uint8_t addr[] = {static_cast<uint8_t>(0xB0 | page), 0x00, 0x10};
+        last = cmds(addr, sizeof(addr));
         if (last != ESP_OK) break;
-        std::memcpy(shadow + first, page_.data() + first, static_cast<size_t>(lastx - first + 1));
+        last = send_page(page, page_.data(), static_cast<size_t>(w_));
+        if (last != ESP_OK) break;
+        std::memcpy(&shadow_[static_cast<size_t>(page) * w_], page_.data(),
+                    static_cast<size_t>(w_));
     }
 
     // A failed transfer leaves the panel ahead of or behind shadow_; rewrite

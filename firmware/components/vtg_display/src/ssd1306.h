@@ -24,8 +24,7 @@ public:
 private:
     esp_err_t cmd(uint8_t c);
     esp_err_t cmds(const uint8_t* data, size_t len);
-    // Writes columns x0..x1 (inclusive) of one page.
-    esp_err_t send_span(int page, int x0, int x1, const uint8_t* data);
+    esp_err_t send_page(int page, const uint8_t* data, size_t len);
     esp_err_t clear_panel();
 
     int sda_;

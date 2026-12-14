@@ -30,6 +30,9 @@ public:
     void set_max_lines(size_t lines);
     void set_max_cells(size_t cells);
     void set_show_source(bool on) { show_source_ = on; }
+    // Font for subtitles only (status/splash keep the main font).  nullptr =
+    // use the main font.  Recomputes max_cells for the new cell width.
+    void set_subtitle_font(const Font* f);
     size_t max_lines() const { return max_lines_; }
     int max_cells() const { return max_cells_; }
     const Font& font() const { return font_; }
@@ -45,9 +48,12 @@ public:
     void render_splash(Framebuffer& fb, const char* title, const char* subtitle);
 
 private:
-    void draw_centered(Framebuffer& fb, const std::string& line, int y);
+    void draw_centered(Framebuffer& fb, const Font& f, const std::string& line, int y);
+    const Font& sub_font() const { return sub_font_ ? *sub_font_ : font_; }
+    size_t fit_cells() const;
 
     const Font& font_;
+    const Font* sub_font_ = nullptr;
     DisplayInfo info_;
     size_t max_lines_;
     size_t max_cells_;

@@ -20,6 +20,7 @@
 #include "vtg/board.h"
 #include "vtg/config.h"
 #include "vtg/display.h"
+#include "vtg/font_half.h"
 #include "vtg/font_unifont.h"
 #include "vtg/net.h"
 #include "vtg/ota.h"
@@ -27,7 +28,13 @@
 #include "vtg/provisioning.h"
 #include "vtg/rle.h"
 #include "vtg/subtitle_renderer.h"
+#if defined(CONFIG_VTG_SAVER_TREE)
+#include "vtg/xmas_tree_anim.h"
+using SaverAnim = vtg::TreeAnim;
+#else
 #include "vtg/idle_anim.h"
+using SaverAnim = vtg::IdleAnim;
+#endif
 #include "vtg/text_layout.h"
 #include "vtg/version.h"
 
@@ -60,9 +67,10 @@ struct App::Impl {
     DeviceConfig cfg;
     std::unique_ptr<Display> display;
     UnifontFont font;
+    ScaledFont small_font{font, 3, 4, 1};  // subtitles: 3/4 Unifont (6x12 / 12x12)
     DisplayInfo info;
     std::unique_ptr<SubtitleRenderer> renderer;
-    IdleAnim idle_anim;
+    SaverAnim idle_anim;
     std::unique_ptr<NetService> net;
     std::unique_ptr<AudioCapture> audio;
     PowerMonitor power;
@@ -165,6 +173,7 @@ void App::Impl::run() {
         text_mode = !info.bitmap;
         if (info.width > 0 && info.height > 0) fb.resize(info.width, info.height);
         renderer = std::make_unique<SubtitleRenderer>(font, info, cfg.max_lines, cfg.show_source);
+        if (info.bitmap) renderer->set_subtitle_font(&small_font);
         display->set_brightness(cfg.brightness);
         if (!text_mode) {
             renderer->render_splash(fb, "Verta", "starting...");
@@ -250,7 +259,8 @@ void App::Impl::run() {
 
         switch (button.poll(now)) {
             case Button::Event::ShortPress:
-                // While the screen saver is up, a short press feeds the fish.
+                // While the screen saver is up, a short press pops an extra
+                // firework right away.
                 if (net && net->stats().ws && subs.visible(now).empty() &&
                     now - last_activity_ms > 3000) {
                     idle_anim.feed(now);
@@ -343,7 +353,7 @@ void App::Impl::run() {
         } else if (net && net->stats().ws && subs.visible(now).empty() &&
                    now - idle_render_ms >= 400) {
             // Nothing changed but we are connected and idle: keep the screen
-            // alive with the fish.  Without this the panel would stay frozen
+            // alive with the fireworks.  Without this the panel would stay frozen
             // because rendering was driven purely by subtitle revisions.
             idle_render_ms = now;
             set_dim(false);          // stable brightness: dim toggling reads as flicker
@@ -472,7 +482,7 @@ void App::Impl::render_subtitles(uint32_t now) {
     }
     const auto entries = subs.visible(now);
     if (idle_was_active && (!entries.empty() || !net || !net->stats().ws)) {
-        // leaving the screen saver: wipe the fish so it cannot sit behind the
+        // leaving the screen saver: wipe the fireworks so they cannot sit behind the
         // subtitles, which is what happened before
         idle_was_active = false;
         display->set_scroll(false);

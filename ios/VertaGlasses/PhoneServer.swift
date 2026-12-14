@@ -76,6 +76,33 @@ final class PhoneServer {
         let json = "{\"v\":1,\"t\":\"advert\",\"uri\":\"\(uri)\"}"
         advertConnection?.send(content: Data(json.utf8),
                                completion: .contentProcessed { _ in })
+        if clients.isEmpty { sweepAdvert(json, ip: ip) }
+    }
+
+    // iOS drops 255.255.255.255 sends without the multicast entitlement, so
+    // also unicast the advert to every host of the /24 until a glasses connects.
+    private func sweepAdvert(_ json: String, ip: String) {
+        let parts = ip.split(separator: ".")
+        guard parts.count == 4 else { return }
+        let prefix = parts.prefix(3).joined(separator: ".")
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let bytes = Array(json.utf8)
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(4210).bigEndian
+        for host in 1...254 {
+            let target = "\(prefix).\(host)"
+            if target == ip { continue }
+            inet_pton(AF_INET, target, &addr.sin_addr)
+            _ = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
     }
 
     func start(port: UInt16 = 8765) {

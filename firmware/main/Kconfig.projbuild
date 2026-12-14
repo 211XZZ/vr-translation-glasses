@@ -151,6 +151,19 @@ config VTG_IDLE_DIM_SEC
     default 30
     range 0 3600
 
+choice VTG_SAVER_STYLE
+    prompt "Idle screensaver animation"
+    default VTG_SAVER_TREE
+    help
+        What the 128x64 panel shows while connected and nothing is on screen.
+        Both styles keep the settled refresh rules (400 ms full-page writes).
+
+config VTG_SAVER_TREE
+    bool "Rotating Christmas tree (wireframe cone)"
+config VTG_SAVER_FIREWORKS
+    bool "Fireworks (burst + falling embers)"
+endchoice
+
 menu "Network"
 config VTG_WIFI_SSID
     string "Wi-Fi SSID (empty = SoftAP provisioning)"

@@ -324,8 +324,9 @@ final class AppModel: ObservableObject {
             if output != chunk {
                 self.corpus.add(source: chunk, translation: output, direction: direction)
             }
-            // The glasses hold 3 lines x 16 cells: a long sentence is shown as
-            // a sequence of pages instead of being cut down to its tail.
+            // With the 3/4-size subtitle font the glasses' safe area holds
+            // 3 lines x 16 cells; pages of 2 lines leave room for the source
+            // line, so a long sentence is paged instead of cut down to its tail.
             let pages = TextUtils.paginate(output, cellsPerLine: 16, lines: 2)
             self.sendPages(pages, ident: ident, ttl: ttl, generation: gen)
             if from == "zh" { self.spokenPages = [] }
